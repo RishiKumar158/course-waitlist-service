@@ -20,7 +20,7 @@ The assessment (`Rishi Kumar_AI_Assessment.pdf`) asks for one bounded slice of a
 | Enrolled learner whose eligibility is revoked | Stays enrolled (out of scope: retroactive de-enrollment). Documented. |
 | Duplicate enroll | Idempotent 200 (`already_enrolled` / `already_waitlisted`, `changed=false`). |
 | Drop of a known learner who is neither enrolled nor waitlisted (incl. repeated drop) | 409 `not_enrolled`. Unknown learner gives 404 and a malformed ID gives 422, each with a clear result body. |
-| Workflow | `git init`, local commit per milestone (never pushed), Co-Authored-By trailer for transparency. **Stop after every milestone** so the user can review and add notes to the AI log before the commit. `*.pdf` is git-ignored. |
+| Workflow | `git init`, local commit per milestone (never pushed). **Stop after every milestone** so the user can review and add notes to the AI log before the commit. `*.pdf` is git-ignored. |
 
 Library check (done in a throwaway venv): fastapi 0.165, pydantic 2.14, uvicorn 0.54 and pytest 9.2 work on Python 3.14.7. Starlette 1.10 deprecates `httpx` for `TestClient`, so we use **`httpx2`** (verified warning-free). Only 3.14 is installed locally. We **verify on 3.12 via `uv run --python 3.12`** before claiming `requires-python >= 3.12`; if that fails, we pin to `>= 3.14`.
 
