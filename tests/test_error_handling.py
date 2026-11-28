@@ -60,10 +60,12 @@ def test_records_system_outage_returns_503_with_retry_after_and_rolls_back(clien
     body = response.json()
     assert body.keys() == RESULT_KEYS
     assert (body["outcome"], body["changed"]) == ("service_unavailable", False)
+    assert "records system" not in response.text  # detail goes to the log, not the client
+    assert "L2" not in response.text  # never reveal another learner's ID
     assert client.get("/offering").json() == before
 
 
-def test_lock_timeout_returns_503_instead_of_hanging(client, repo):
+def test_lock_timeout_returns_503_while_reads_keep_working(client, repo):
     repo._lock.acquire()  # simulate a stuck transaction
     try:
         enroll = client.post("/offering/enrollments", json={"learner_id": "L1"})
@@ -72,7 +74,7 @@ def test_lock_timeout_returns_503_instead_of_hanging(client, repo):
         repo._lock.release()
 
     assert (enroll.status_code, enroll.json()["outcome"]) == (503, "service_unavailable")
-    assert read.status_code == 503
+    assert read.status_code == 200  # readers never wait for writers (copy-on-write)
 
 
 def test_unexpected_error_returns_generic_500_and_is_logged(client, flaky_directory, caplog):
@@ -123,3 +125,25 @@ def test_app_without_a_service_fails_with_500_not_a_crash():
     response = TestClient(app, raise_server_exceptions=False).get("/offering")
 
     assert (response.status_code, response.json()["outcome"]) == (500, "internal_error")
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body", "location"),
+    [
+        (
+            "put",
+            "/learners/L1",
+            {"completed_courses": ["CS101", "zz secret zz"]},
+            "body.completed_courses.1",
+        ),
+        ("put", "/learners/L1", {"completed_courses": ["x" * 81]}, "body.completed_courses.0"),
+        ("post", "/offering/enrollments", {"learner_id": "zz secret zz"}, "body.learner_id"),
+    ],
+)
+def test_422_states_the_rule_without_echoing_input(client, method, path, body, location):
+    response = getattr(client, method)(path, json=body)
+
+    assert response.status_code == 422
+    assert "secret" not in response.text
+    assert "x" * 81 not in response.text
+    assert [e["location"] for e in response.json()["errors"]] == [location]

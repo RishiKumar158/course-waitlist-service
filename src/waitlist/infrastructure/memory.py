@@ -6,7 +6,10 @@ Concurrency (DESIGN §7):
       interleave with another request;
     * atomicity: copy-on-write. The transaction mutates a copy that replaces the
       committed roster only if the block exits normally and passes the invariant check;
-    * liveness: lock waits are bounded by a timeout instead of hanging forever.
+    * liveness: lock waits are bounded by a timeout instead of hanging forever;
+    * lock-free reads: a committed roster is never mutated again (transactions work on
+      copies, and commit is an atomic reference swap), so snapshots need no lock and
+      readers never wait for writers.
 
 Lock ordering: the learner directory's lock is only ever held briefly and never takes
 the roster lock, so the two locks cannot deadlock.
@@ -65,13 +68,8 @@ class InMemoryRosterRepository:
             self._committed = working  # commit: a single reference swap
 
     def snapshot(self) -> Snapshot:
-        """Return an immutable copy of the committed roster.
-
-        Raises:
-            TransactionTimeoutError: if the lock is not acquired within the timeout.
-        """
-        with self._locked():
-            return self._committed.snapshot()
+        """Return an immutable copy of the committed roster (lock-free, see module doc)."""
+        return self._committed.snapshot()
 
     @contextmanager
     def _locked(self) -> Iterator[None]:

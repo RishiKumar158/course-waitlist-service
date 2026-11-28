@@ -39,11 +39,7 @@ class RosterRepository(Protocol):
         ...
 
     def snapshot(self) -> Snapshot:
-        """Return a consistent view of the last committed roster.
-
-        Raises:
-            TransactionTimeoutError: if a consistent read cannot be obtained in time.
-        """
+        """Return a consistent view of the last committed roster."""
         ...
 
 

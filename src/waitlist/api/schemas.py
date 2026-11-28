@@ -9,17 +9,31 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated, Final
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from waitlist.domain.models import ID_PATTERN, Outcome, Result, Snapshot, Status, WaitlistRemoval
+from waitlist.domain.models import (
+    ID_PATTERN,
+    Outcome,
+    Result,
+    Snapshot,
+    Status,
+    WaitlistRemoval,
+    normalize_course_code,
+)
 
 #: Upper bound on courses per learner record, to keep request bodies small.
 MAX_COMPLETED_COURSES: Final = 100
-#: Raw input bound; the domain then normalises and validates against ID_PATTERN.
+#: Raw input bound, checked before normalisation.
 MAX_COURSE_CODE_INPUT_LENGTH: Final = 80
 
 LearnerId = Annotated[str, Field(pattern=ID_PATTERN, examples=["L1"])]
-CourseCodeInput = Annotated[str, Field(max_length=MAX_COURSE_CODE_INPUT_LENGTH)]
+# Reuses the domain's normaliser: its InvalidInputError (a ValueError) becomes a 422
+# whose location names the exact list item, e.g. body.completed_courses.3.
+CourseCodeInput = Annotated[
+    str,
+    Field(max_length=MAX_COURSE_CODE_INPUT_LENGTH),
+    AfterValidator(normalize_course_code),
+]
 
 
 class ErrorOutcome(StrEnum):

@@ -24,6 +24,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 | 12 | 2026-11-28 | Milestone 4: HTTP layer | Edited (see 13) | `src/waitlist/api/`, `main.py`, `tests/test_api.py`, `scripts/demo.sh`, `docs/evidence/demo-transcript.txt` |
 | 13 | 2026-11-28 | Coding standards, error handling, comments pass | Accepted | all `src/` modules, `domain/errors.py`, `application/errors.py`, `tests/test_error_handling.py`, `tests/test_transactions.py`, `scripts/check.sh`, `scripts/mutation_check.py`, DESIGN §7a/§11 |
 | 14 | 2026-11-28 | Milestone 5: concurrency + model-based random tests | Accepted | `tests/test_concurrency.py`, `tests/test_invariants_random.py`, `tests/conftest.py`, `scripts/mutation_check.py`, DESIGN §10/§11 |
+| 15 | 2026-11-28 | Milestone 6: candidate review + fresh-context AI review | 7 findings accepted, 1 redirected to the README | `api/errors.py`, `api/schemas.py`, `domain/models.py`, `application/service.py`, `infrastructure/memory.py`, tests, `scripts/mutation_check.py`, `pyproject.toml`, DESIGN, evidence |
 
 ---
 
@@ -296,6 +297,42 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
   | Lock removed, **without** widening | only 1–3 of 6 failed, varying per run (luck-dependent), which confirms the widening is necessary |
   | LIFO promotion vs. the random test alone | fails at `seed=0 step=41`. The model catches a wrong promotee that the invariants alone cannot (I1–I6 still hold under LIFO) |
   | `./scripts/check.sh --mutation` | ruff, format, mypy strict clean; **120 passed**; **12/12 mutations caught** |
+- **Candidate prompt:** "commit"
+- **Decision:** Accepted.
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 15: Milestone 6, independent review
+- **Candidate review:** the AI provided a 7-step reading guide (git history → DESIGN §4/§5/§7a → `roster.py` → service and repository → API errors and routes → test inventory and AC4 tests → run `check.sh --mutation` and the live demo) and 4 guiding questions (anything not understood, over-engineered, missing, or decided differently).
+- **Candidate's findings (verbatim):** "reviewed, no findings, run the fresh AI review"
+- **Fresh-context AI review:** a separate reviewer agent was launched with **no access to this conversation, this log or the plan**. It got only the brief, the code, the tests and DESIGN.md, so its review is not anchored on the authoring AI's reasoning. Its findings and the decision on each are recorded below.
+- **Reviewer setup:** a general-purpose agent in an isolated git worktree. It was told to read the brief, code, tests and DESIGN.md but **not** this log or the plan, to confirm suspected bugs by running code, and to rank findings by severity.
+- **Reviewer's overall verdict (excerpt):** "This meets the brief. Acceptance criteria 1-6 are implemented correctly and tested thoroughly ... Nothing I found corrupts state or breaks capacity or FIFO order. The weak points are message hygiene in the error handlers and a few DESIGN.md claims that are not quite true. Overall the work is much heavier than the 7-8 hour 'proportionate' target." It also re-ran all 12 mutations (all caught) and listed areas found sound: capacity, FIFO, policy, duplicates, drops, atomicity, concurrency, 500 hygiene.
+- **Findings and the candidate's decisions.** The AI authored the recommendations; the decisions are the candidate's own selections.
+
+  | # | Finding (reviewer) | Verified by reviewer | Candidate decision |
+  |---|---|---|---|
+  | 1 | The 503 body echoes raw exception text, which could leak an internal host or another learner's ID | yes | **Accept:** "Fix both" |
+  | 2 | 422 echoes raw input, contradicting DESIGN's "raw input is never echoed"; location hard-coded to `body` | yes | **Accept:** "Fix both" |
+  | 3 | The records lookup (an external system) runs while holding the offering lock; reads lock unnecessarily; the DESIGN "consistent point in time" claim is overstated | yes | **Accept:** "Fix both" |
+  | 4 | Drop is gated on the records system, so an enrolled learner with a missing or unavailable record cannot drop | yes (test double) | **Accept:** "Fix both" |
+  | 5 | Rollback after a *partial* promotion is untested: a shared-`_removals` mutation survived all 120 tests | yes | **Accept:** "Fix all" |
+  | 6 | About 1,240 lines across 17 modules is heavy for a "proportionate" 7–8 h task | n/a | **Redirected:** "write good readme file overall". The structure is kept, because the candidate explicitly requested architecture, standards and error handling (entries 11 and 13), and the README will explain it (Milestone 7) |
+  | 7 | Four DESIGN claims that are not true (logs contain course codes; infrastructure → application.errors; `promoted` holds only one learner; wording of "reaches the front") | yes | **Accept:** "Fix all" |
+  | 8 | Nits: `requires-python` 3.14 vs ruff py312; audit list growth; a weak `isinstance(tuple)` test | n/a | **Accept:** "Fix all" (audit growth stays a documented limitation) |
+
+- **Fixes (tests written first: 7 new or changed tests failed, then passed after the fixes):**
+  - **#1:** the 503 body is a generic message. The detail is logged at WARNING only.
+  - **#2:** domain error messages state the rule (`"course code must be 1-64 characters ..."`) and never echo the value. Course codes are validated in the request model via the domain's normaliser, so a 422 names the exact item (`body.completed_courses.1`).
+  - **#3:** `enroll` looks up the requester **before** the transaction. `snapshot()` is lock-free, which is safe because committed rosters are never mutated (copy-on-write plus an atomic reference swap). Records are read inside the lock only for waitlist heads during promotion.
+  - **#4:** `drop` asks the roster first. Records are consulted only after the transaction, and only to tell 404 from 409.
+  - **#5:** new test `test_rollback_after_a_partial_promotion_discards_the_recorded_removal`.
+  - **#7:** DESIGN §2, §4.4, §7, §7a and §11 corrected. Logging changed to `course_count` (data minimisation). The infrastructure docstring was updated.
+  - **#8:** `requires-python >= 3.12` **verified** (128 tests and mypy strict pass on 3.12.14, 3.13.15 and 3.14.7). The weak test was replaced with "an old snapshot never changes, and it is frozen".
+- **AI self-correction:** after re-capturing the server log, the AI noticed that the corrected DESIGN wording ("never course codes") was itself slightly false: the removal log names the *offering's* missing prerequisite. The wording was made precise rather than the useful log line removed.
+- **Housekeeping:** the reviewer's worktree and branch were removed (the probe scripts are kept outside the repo), and `.claude/` was added to `.gitignore`.
+- **Verification:**
+  - `./scripts/check.sh --mutation` → ruff, format, mypy strict clean; **128 passed**; **16/16 mutations caught**. Four new mutations are regressions for findings #1, #2, #4 and #5; **#5 was the one that previously survived the whole suite.**
+  - Live server re-run: `docs/evidence/server-log.txt` now shows `learner_saved learner=L1 course_count=1`.
 - **Candidate prompt:** "commit"
 - **Decision:** Accepted.
 - **Candidate review notes:** _to be completed by the candidate_

@@ -53,32 +53,43 @@ class EnrollmentService:
         validate_learner_id(learner_id)
         courses = normalize_course_codes(completed_courses)
         self._learners.save(learner_id, courses)
-        logger.info("learner_saved learner=%s courses=%s", learner_id, sorted(courses))
+        # Course count only: academic records stay out of the logs (data minimisation).
+        logger.info("learner_saved learner=%s course_count=%d", learner_id, len(courses))
         return LearnerRecord(learner_id, tuple(sorted(courses)))
 
     def enroll(self, learner_id: str) -> Result:
         """Enroll the learner, or waitlist them if the course is full."""
         validate_learner_id(learner_id)
-        with self._rosters.transaction() as roster:
-            # Read eligibility INSIDE the transaction so the decision is made against
-            # a single, consistent point in time.
-            completed = self._learners.completed_courses(learner_id)
-            result = (
-                self._unknown(learner_id)
-                if completed is None
-                else roster.enroll(learner_id, completed)
-            )
+        # Look the requester up BEFORE taking the offering lock: the records system may be
+        # slow, external I/O. A record that changes in between is treated as having
+        # changed just after this request.
+        completed = self._learners.completed_courses(learner_id)
+        if completed is None:
+            result = self._unknown(learner_id)
+        else:
+            with self._rosters.transaction() as roster:
+                result = roster.enroll(learner_id, completed)
         self._log(result)
         return result
 
     def drop(self, learner_id: str) -> Result:
-        """Drop an enrolled learner (promoting from the waitlist) or leave the waitlist."""
+        """Drop an enrolled learner (promoting from the waitlist) or leave the waitlist.
+
+        Dropping needs no eligibility data for the requester, so an enrolled learner can
+        always drop, even if their record is missing or the records system is down.
+        Only promotion consults records (for waitlist heads, inside the transaction,
+        because eligibility is judged at the moment the seat opens).
+        """
         validate_learner_id(learner_id)
         with self._rosters.transaction() as roster:
-            if self._learners.completed_courses(learner_id) is None:
-                result = self._unknown(learner_id)
-            else:
-                result = roster.drop(learner_id, self._completed_courses_of)
+            result = roster.drop(learner_id, self._completed_courses_of)
+        # Nothing changed for a non-member; records only tell "unknown" (404) apart
+        # from "known but not enrolled" (409).
+        if (
+            result.outcome is Outcome.NOT_ENROLLED
+            and self._learners.completed_courses(learner_id) is None
+        ):
+            result = self._unknown(learner_id)
         self._log(result)
         return result
 

@@ -1,4 +1,4 @@
-# Captured 2026-11-28T04:59Z — uv run uvicorn waitlist.main:app ; BASE_URL=http://127.0.0.1:8765 ./scripts/demo.sh
+# Captured 2026-11-28T05:22Z — uv run uvicorn waitlist.main:app ; BASE_URL=http://127.0.0.1:8765 ./scripts/demo.sh
 == 1. Register five learners who have completed CS101
 $ PUT /learners/L1 {"completed_courses":["CS101"]}
 {"learner_id":"L1","completed_courses":["CS101"]}

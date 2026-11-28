@@ -83,10 +83,11 @@ def _on_invalid_input(_: Request, exc: InvalidInputError) -> JSONResponse:
 
 
 def _on_service_unavailable(request: Request, exc: ServiceUnavailableError) -> JSONResponse:
+    # The exception text may name internal hosts or other learners: log it, never return it.
     logger.warning("service_unavailable %s %s: %s", request.method, request.url.path, exc)
     body = ResultBody.error(
         ErrorOutcome.SERVICE_UNAVAILABLE,
-        f"Temporarily unavailable; no changes were made. Retry shortly. ({exc})",
+        "Temporarily unavailable; no changes were made. Retry shortly.",
     )
     return _respond(503, body, headers={"Retry-After": str(RETRY_AFTER_SECONDS)})
 

@@ -18,6 +18,8 @@ SRC = Path("src/waitlist")
 ROSTER = SRC / "domain/roster.py"
 MEMORY = SRC / "infrastructure/memory.py"
 API_ERRORS = SRC / "api/errors.py"
+SERVICE = SRC / "application/service.py"
+MODELS = SRC / "domain/models.py"
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,35 @@ MUTATIONS = [
         API_ERRORS,
         "        Exception: _on_unexpected_error,\n",
         "",
+    ),
+    # Regressions for the fresh-context reviewer's findings (AI log entry 15).
+    Mutation(
+        "roster copy shares the removal audit list (reviewer #5)",
+        ROSTER,
+        "        clone._removals = list(self._removals)\n",
+        "        clone._removals = self._removals\n",
+    ),
+    Mutation(
+        "drop gated on the requester's record again (reviewer #4)",
+        SERVICE,
+        "            result = roster.drop(learner_id, self._completed_courses_of)\n",
+        "            result = (\n"
+        "                self._unknown(learner_id)\n"
+        "                if self._learners.completed_courses(learner_id) is None\n"
+        "                else roster.drop(learner_id, self._completed_courses_of)\n"
+        "            )\n",
+    ),
+    Mutation(
+        "503 body echoes internal exception text (reviewer #1)",
+        API_ERRORS,
+        '"Temporarily unavailable; no changes were made. Retry shortly.",',
+        'f"Temporarily unavailable; no changes were made. Retry shortly. ({exc})",',
+    ),
+    Mutation(
+        "422 message echoes the rejected input (reviewer #2)",
+        MODELS,
+        'raise InvalidInputError(f"course code must be {_ID_RULE} (after trimming)")',
+        'raise InvalidInputError(f"invalid course code: {code!r}")',
     ),
 ]
 

@@ -15,3 +15,6 @@ build/
 
 # The assignment brief is input, not a deliverable.
 *.pdf
+
+# Local Claude Code files (settings, worktrees)
+.claude/

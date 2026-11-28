@@ -122,17 +122,21 @@ class FlakyLearnerDirectory(InMemoryLearnerDirectory):
     """Test double: the external records system fails for chosen learners.
 
     ``fail_with`` picks the failure: DependencyUnavailableError is what a well-behaved
-    adapter raises; any other exception simulates an adapter bug.
+    adapter raises; any other exception simulates an adapter bug. Learners in
+    ``forgotten`` have no record (lookup returns None).
     """
 
     def __init__(self) -> None:
         super().__init__()
         self.unavailable_for: set[str] = set()
+        self.forgotten: set[str] = set()
         self.fail_with: type[Exception] = DependencyUnavailableError
 
     def completed_courses(self, learner_id: str) -> frozenset[str] | None:
         if learner_id in self.unavailable_for:
             raise self.fail_with(f"records system unavailable for {learner_id}")
+        if learner_id in self.forgotten:
+            return None
         return super().completed_courses(learner_id)
 
 

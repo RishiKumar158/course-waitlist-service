@@ -42,7 +42,7 @@ A light **ports and adapters** (layered) structure. Dependencies point **inward 
 |---|---|---|---|
 | Domain | `domain/models.py`, `domain/roster.py`, `domain/errors.py` | Value types, validation, `InvalidInputError`; the `Roster` aggregate with every enroll, drop and promotion rule | nothing (stdlib only, no `threading`) |
 | Application | `application/service.py`, `application/ports.py`, `application/errors.py` | One use case per method: validate input → open **one** transaction → look up learner records → delegate to `Roster` → return its `Result` | domain |
-| Infrastructure | `infrastructure/memory.py` | Adapters for the ports: storage, locking, rollback | domain |
+| Infrastructure | `infrastructure/memory.py` | Adapters for the ports: storage, locking, rollback | domain; application ports and errors (never the use cases) |
 | API | `api/schemas.py`, `api/routes.py`, `api/errors.py`, `api/app.py` | HTTP ↔ use-case translation only: request/response models (separate from domain types), thin sync endpoints, one outcome→status table, unified error handlers; `create_app(service)` factory | application, domain |
 | Composition | `main.py` | Builds `Offering` + adapters + service + ASGI `app` (`uvicorn waitlist.main:app`) | everything |
 
@@ -107,8 +107,8 @@ while seats_available > 0 and waitlist not empty:
 
 - `_promote()` is the **only** code path that moves a learner from the waitlist to a seat.
 - A removed learner is never reconsidered automatically. If they become eligible later, they may re-request and join at the **back** of the queue (assumption A3).
-- Eligibility is checked **when the learner reaches the front**, not eagerly when their record changes. A learner whose prerequisite is revoked keeps their place until a seat opens and they are at the head. If they re-send an enroll request meanwhile, they get the warning described in 4.2, row 3.
-- Each drop frees exactly one seat, so at most one learner is promoted per drop. The loop is written generally so it stays correct for any number of free seats.
+- Eligibility is checked **when a seat opens and the learner is at the head of the waitlist**, not eagerly when their record changes. A learner whose prerequisite is revoked keeps their place until a seat opens and they are at the head. If they re-send an enroll request meanwhile, they get the warning described in 4.2, row 3.
+- Each drop frees exactly one seat, so at most one learner is promoted per drop, and `Result.promoted` reports that single learner.
 
 Why skip and remove rather than skip and retain? Removal keeps the queue free of entries that block nobody but must be re-scanned on every promotion. It makes "who is next" a pure function of queue order, and keeps the rule easy to state and test. Retention would also need a rule for when a retained learner is reconsidered.
 
@@ -171,9 +171,10 @@ I4 holds because a learner joins the waitlist only when the course is full, and 
 - **In-memory implementation** (`InMemoryRosterRepository`):
   - *Isolation:* one `threading.Lock` per roster is held for the whole transaction. The full check-then-act sequence (duplicate? eligible? seat free? write) can therefore never interleave with another request, and two requests can never both see "one seat left".
   - *Atomicity, by copy-on-write:* the transaction works on `Roster.copy()`, which replaces the committed roster only on success. If the learner-records lookup fails halfway through a promotion, the drop is rolled back entirely (`tests/test_transactions.py`).
-  - Snapshots are taken under the lock as immutable tuples, so readers never see a half-applied operation.
+  - *Lock-free reads:* a committed roster is never mutated again, because transactions work on copies and commit is an atomic reference swap. Snapshots therefore need no lock: readers never wait for writers and never see a half-applied operation.
 - **Real concurrency:** the endpoints are synchronous `def` functions, so FastAPI runs them in a threadpool and requests really do execute at the same time.
-- **Lock ordering:** the learner directory has its own short-lived lock. It never takes the roster lock, so the two cannot deadlock. Eligibility is read inside the roster transaction, which gives each decision a consistent point in time.
+- **Records lookups and the lock:** the requester's record is looked up **before** the transaction, so a slow external records system never holds the offering lock. A record changed in between is treated as having changed just after the request. Drop needs no requester lookup at all; records are consulted afterwards only to tell 404 from 409. The one lookup inside the transaction is for waitlist heads during promotion, because eligibility must be judged at the moment the seat opens. A real adapter would bound that call with its own timeout.
+- **Lock ordering:** the learner directory has its own short-lived lock and never takes the roster lock, so the two cannot deadlock.
 - **Cost:** copy-on-write copies the roster once per operation, O(capacity + waitlist + removals). That is negligible for one offering. A DB adapter would use row locks instead.
 - **Deployment constraint:** state and lock live in one process, so the app must run with a **single worker** (uvicorn's default). A production version would move state to a database and use a transaction with row locking (e.g. `SELECT … FOR UPDATE` on the offering row) or an atomic conditional update on the seat count.
 
@@ -192,16 +193,16 @@ WaitlistError                          (domain/errors.py: base for everything we
 
 | Failure | Where it is caught | HTTP response | State |
 |---|---|---|---|
-| Malformed body, path or ID; unknown field; bad JSON | FastAPI validation and `InvalidInputError` handler | 422 `invalid_request` with `errors[]` (location + message only; raw input is never echoed) | unchanged; no transaction is opened |
-| Learner-records system down | adapter raises `DependencyUnavailableError` | 503 `service_unavailable` + `Retry-After: 1` | rolled back (copy-on-write) |
-| Lock held too long (a stuck transaction) | `lock.acquire(timeout=5s)` raises `TransactionTimeoutError` | 503 + `Retry-After` | unchanged; the request never hangs |
+| Malformed body, path or ID; unknown field; bad JSON | FastAPI validation and `InvalidInputError` handler | 422 `invalid_request` with `errors[]`: the location names the exact field or list item (e.g. `body.completed_courses.3`), and the message states the rule. **The rejected value is never echoed** | unchanged; no transaction is opened |
+| Learner-records system down | adapter raises `DependencyUnavailableError` | 503 `service_unavailable` + `Retry-After: 1`, with a generic message. The exception detail (which may name internal hosts or other learners) goes to the log only | rolled back (copy-on-write). An *enrolled* learner can still drop, because drop needs no requester lookup |
+| Lock held too long (a stuck transaction) | `lock.acquire(timeout=5s)` raises `TransactionTimeoutError` | 503 + `Retry-After` | unchanged; the request never hangs, and reads keep working (lock-free) |
 | A bug would corrupt state (e.g. overbooking) | repository checks `Roster.invariant_violations()` before commit | 500 `internal_error`, logged at ERROR | **refused**: never saved |
 | Any other unexpected exception | catch-all handler | 500 `internal_error`, traceback logged, **no internal details in the body**, `changed: null` (unknowable in general) | rolled back if raised inside the transaction |
 | Unknown route / wrong method | Starlette `HTTPException` handler | 404 `not_found` / 405 `method_not_allowed` (+ `Allow` header) | n/a |
 | App built without a service (wiring bug) | `get_service` raises `TypeError` | 500 `internal_error` | n/a |
 
 - **Adapters translate their own I/O errors** into `DependencyUnavailableError`. The application layer never catches broad exceptions, so a real bug is never disguised as "unavailable".
-- **Logging:** every use-case outcome is logged at INFO *after* commit, so logs never describe a rolled-back change. Removals from the waitlist are logged too. 503s are logged at WARNING, and 500s at ERROR with a traceback. Logs use lazy `%s` formatting and contain only opaque learner IDs. A sample server log is in `docs/evidence/server-log.txt`.
+- **Logging:** every use-case outcome is logged at INFO *after* commit, so logs never describe a rolled-back change. Removals from the waitlist are logged too. 503s are logged at WARNING, and 500s at ERROR with a traceback. Logs use lazy `%s` formatting. They contain learner IDs, a course *count* when a record is saved, and the offering's own missing prerequisites when a removal happens. They never contain a learner's completed courses or any rejected input. A sample server log is in `docs/evidence/server-log.txt`.
 
 ## 8. Assumptions
 
@@ -245,6 +246,7 @@ Every service test runs through `InvariantCheckingService` (`tests/conftest.py`)
 | AC5 atomicity (rollback) | `tests/test_transactions.py::test_ac5_failure_during_promotion_rolls_back_the_whole_drop`, `test_service_recovers_after_a_rolled_back_failure` |
 | HTTP contract (all ACs via API) | `tests/test_api.py`: one test per status code and outcome; `test_ac5_malformed_enroll_request_returns_unified_422_without_state_change` (8 malformed bodies); `test_ac5_malformed_learner_id_in_path_returns_422`; `test_every_domain_outcome_maps_to_an_http_status`; `test_end_to_end_readme_scenario`; live-server transcript in `docs/evidence/demo-transcript.txt` |
 | Error handling (§7a) | `tests/test_error_handling.py`: 503 + Retry-After with rollback when records are down; 503 on lock timeout; generic 500 that is logged and leaks nothing; unified 404 and 405; null courses 422; missing service 500. `tests/test_transactions.py`: invariant guard refuses commit, bounded lock wait, malformed course collections |
+| Review fixes (AI log entry 15) | `tests/test_transactions.py`: `test_rollback_after_a_partial_promotion_discards_the_recorded_removal`, `test_enrolled_learner_can_drop_while_records_system_is_down_for_them`, `test_enrolled_learner_whose_record_vanished_can_still_drop`, `test_slow_requester_lookup_does_not_hold_the_offering_lock`. `tests/test_error_handling.py`: `test_422_states_the_rule_without_echoing_input`, `test_lock_timeout_returns_503_while_reads_keep_working`, and the 503 no-leak assertions |
 | Architecture (layer rule) | `tests/test_architecture.py::test_layer_respects_dependency_rule[*]`, `test_no_relative_imports_hide_dependencies` |
 | AC6 test coverage + concurrency | All of the above, plus:<br>• `tests/test_concurrency.py`: 50 racing enrolls on capacity 5; 20 racing duplicate enrolls (seat and waitlist); 20 racing drops of one learner give exactly one promotion; mixed enrolls and drops; 30 racing HTTP requests through FastAPI's real threadpool. Threads start together via a `Barrier`, and a test-only 1 ms pause inside each transaction makes a missing lock fail deterministically.<br>• `tests/test_invariants_random.py`: 200 seeds × 100 random operations, each compared with an independent reference model of DESIGN §4.2–4.4, including a promotion oracle (expected removals and expected promotee). Failures report `seed=… step=…` for replay. |
 | AC7 AI use recorded | `docs/AI_USAGE_LOG.md` |
@@ -256,11 +258,12 @@ Limitations and follow-up risks are summarised in the README.
 | Standard | How it is enforced |
 |---|---|
 | Static typing | `mypy --strict` (with the pydantic plugin) over `src/`; zero errors |
+| Python versions | `requires-python >= 3.12`, verified: the full suite and mypy pass on 3.12, 3.13 and 3.14 |
 | Lint and style | ruff, 20 rule families: pycodestyle, pyflakes, bugbear, naming, **Google-style docstrings on every public module, class and function**, pytest style, pylint subset, bandit security, no blind `except`, exception and logging hygiene, no `print`, no commented-out code |
 | Formatting | `ruff format`, 100-column lines |
 | Immutability | frozen dataclasses with `slots`; `kw_only` for the many-field `Result` and `Snapshot`; tuples and frozensets everywhere a value leaves the domain |
 | Named constants | no magic numbers in source (`MAX_COMPLETED_COURSES`, `DEFAULT_LOCK_TIMEOUT_SECONDS`, `RETRY_AFTER_SECONDS`, …) |
 | Comments | short, and only where the *why* is not obvious from the code (ordered-set dicts, check order, copy-on-write commit, rollback path) |
 | Architecture | `tests/test_architecture.py` enforces the layer dependency rule |
-| Test strength | `scripts/mutation_check.py` injects 12 deliberate bugs (rules, rollback, **lock removal**, invariant guard, layer rule, status mapping, error handlers); all must be caught |
+| Test strength | `scripts/mutation_check.py` injects 16 deliberate bugs (rules, rollback, **lock removal**, invariant guard, layer rule, status mapping, error handlers, plus a regression for each fresh-reviewer finding); all must be caught |
 | One command | `./scripts/check.sh` runs ruff, format check, mypy and pytest (`--mutation` adds the mutation check) |

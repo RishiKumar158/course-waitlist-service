@@ -6,6 +6,8 @@ Every call made through the ``make_service`` proxy also checks invariants I1-I6 
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
+
 import pytest
 
 from waitlist.domain.errors import InvalidInputError
@@ -461,6 +463,9 @@ def test_snapshot_and_stored_records_cannot_be_mutated_from_outside(make_service
 
     assert svc.service.enroll("L1").outcome is Outcome.ENROLLED
     snap = svc.snapshot()
-    assert isinstance(snap.enrolled, tuple)
-    assert isinstance(snap.waitlist, tuple)
-    assert isinstance(snap.removals, tuple)
+    svc.service.upsert_learner("L2", ["CS101"])
+    svc.service.enroll("L2")  # later changes...
+
+    assert (snap.enrolled, snap.waitlist) == (("L1",), ())  # ...never alter an old snapshot
+    with pytest.raises(FrozenInstanceError):
+        snap.enrolled = ()  # type: ignore[misc]

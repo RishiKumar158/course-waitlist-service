@@ -17,6 +17,9 @@ from waitlist.domain.errors import InvalidInputError
 #: Shared by the domain and the HTTP layer so both validate identically.
 ID_PATTERN: Final = r"^[A-Za-z0-9_-]{1,64}$"
 _ID_RE: Final = re.compile(ID_PATTERN)
+#: Human-readable form of ID_PATTERN. Error messages state the rule and never echo the
+#: rejected value, so client input is not reflected back in responses or logs.
+_ID_RULE: Final = "1-64 characters: letters, digits, '_' or '-'"
 
 
 def _is_valid_id(value: object) -> TypeGuard[str]:
@@ -33,7 +36,7 @@ def validate_learner_id(learner_id: object) -> str:
         InvalidInputError: if the ID is not a string matching ``ID_PATTERN``.
     """
     if not _is_valid_id(learner_id):
-        raise InvalidInputError(f"invalid learner id: {learner_id!r}")
+        raise InvalidInputError(f"learner id must be {_ID_RULE}")
     return learner_id
 
 
@@ -45,7 +48,7 @@ def normalize_course_code(code: object) -> str:
     """
     normalized = code.strip().upper() if isinstance(code, str) else code
     if not _is_valid_id(normalized):
-        raise InvalidInputError(f"invalid course code: {code!r}")
+        raise InvalidInputError(f"course code must be {_ID_RULE} (after trimming)")
     return normalized
 
 
@@ -57,7 +60,7 @@ def normalize_course_codes(codes: Iterable[str] | None) -> frozenset[str]:
     """
     # A bare str is iterable, but "CS101" must not become {"C", "S", "1", "0"}.
     if codes is None or isinstance(codes, str | bytes) or not isinstance(codes, Iterable):
-        raise InvalidInputError(f"expected a collection of course codes, got {codes!r}")
+        raise InvalidInputError("completed courses must be a list of course codes")
     return frozenset(normalize_course_code(code) for code in codes)
 
 
