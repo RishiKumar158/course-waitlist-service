@@ -49,14 +49,16 @@ def _imports(path: Path) -> set[str]:
 def _violations(layer: str) -> list[str]:
     found = []
     for path in sorted((PACKAGE_ROOT / layer).rglob("*.py")):
-        for name in _imports(path):
-            for banned in FORBIDDEN[layer]:
-                if name == banned or name.startswith(banned + "."):
-                    found.append(f"{path.relative_to(PACKAGE_ROOT)} imports {name}")
+        found.extend(
+            f"{path.relative_to(PACKAGE_ROOT)} imports {name}"
+            for name in _imports(path)
+            for banned in FORBIDDEN[layer]
+            if name == banned or name.startswith(banned + ".")
+        )
     return found
 
 
-@pytest.mark.parametrize("layer", ["domain", "application", "infrastructure"])
+@pytest.mark.parametrize("layer", ["domain", "application", "infrastructure", "api"])
 def test_layer_exists(layer):
     assert (PACKAGE_ROOT / layer / "__init__.py").is_file()
 

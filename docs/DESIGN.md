@@ -19,7 +19,7 @@ A light **ports and adapters** (layered) structure. Dependencies point **inward 
 
 ```
                     ┌─────────────────────────────────────────────────────────┐
- HTTP client ──▶    │ api/          FastAPI: schemas, routes, error mapping   │  (Milestone 4)
+ HTTP client ──▶    │ api/          FastAPI: schemas, routes, error mapping   │
                     └──────────────────────────┬──────────────────────────────┘
                                                ▼ calls
                     ┌─────────────────────────────────────────────────────────┐
@@ -40,11 +40,11 @@ A light **ports and adapters** (layered) structure. Dependencies point **inward 
 
 | Layer | Module(s) | Responsibility | May depend on |
 |---|---|---|---|
-| Domain | `domain/models.py`, `domain/roster.py` | Value types, validation, `InvalidInputError`; the `Roster` aggregate with every enroll, drop and promotion rule | nothing (stdlib only, no `threading`) |
-| Application | `application/service.py`, `application/ports.py` | One use case per method: validate input → open **one** transaction → look up learner records → delegate to `Roster` → return its `Result` | domain |
+| Domain | `domain/models.py`, `domain/roster.py`, `domain/errors.py` | Value types, validation, `InvalidInputError`; the `Roster` aggregate with every enroll, drop and promotion rule | nothing (stdlib only, no `threading`) |
+| Application | `application/service.py`, `application/ports.py`, `application/errors.py` | One use case per method: validate input → open **one** transaction → look up learner records → delegate to `Roster` → return its `Result` | domain |
 | Infrastructure | `infrastructure/memory.py` | Adapters for the ports: storage, locking, rollback | domain |
-| API | `api/` (Milestone 4) | HTTP ↔ use-case translation only: validation, status codes, JSON | application, domain |
-| Composition | `main.py` | Builds `Offering` + adapters + service (+ app) | everything |
+| API | `api/schemas.py`, `api/routes.py`, `api/errors.py`, `api/app.py` | HTTP ↔ use-case translation only: request/response models (separate from domain types), thin sync endpoints, one outcome→status table, unified error handlers; `create_app(service)` factory | application, domain |
+| Composition | `main.py` | Builds `Offering` + adapters + service + ASGI `app` (`uvicorn waitlist.main:app`) | everything |
 
 - **The boundary that matters is `EnrollmentService`.** Callers can only change state through its use cases, and each one is a single atomic transaction. The domain `Roster` makes every decision, so no layer can bypass an invariant.
 - **Ports keep storage swappable.** A database adapter would implement `RosterRepository.transaction()` as a DB transaction that locks the offering row. Nothing in the domain or application layers would change.
@@ -159,6 +159,9 @@ I4 holds because a learner joins the waitlist only when the course is full, and 
   - 422 means the input is malformed. A custom handler replaces FastAPI's default `{"detail": ...}` with the same body shape (`outcome: "invalid_request"`, plus `errors[]`), so clients see one consistent format.
 - A repeated `DELETE` returns 409 but changes nothing. Idempotency (RFC 9110) concerns server state, not identical status codes.
 - **Validation:** learner IDs and course codes must match `^[A-Za-z0-9_-]{1,64}$`. `completed_courses` holds at most 100 items. Unknown JSON fields are rejected (`extra="forbid"`).
+- **Where it lives:** the outcome → status mapping is a single table, `STATUS_BY_OUTCOME` in `api/errors.py`. A test asserts that every domain `Outcome` has an entry, so adding an outcome without a status fails CI. Request/response models live in `api/schemas.py` and are deliberately separate from the domain types.
+- **Every** error (validation, transient failure, unknown route, wrong method, or an unexpected bug) uses the same body. See §7a.
+- Interactive OpenAPI docs are served at `/docs` (schema at `/openapi.json`).
 - The path uses `/offering` (singular) because the slice covers exactly one offering. Extending it would mean `/offerings/{offering_id}/...` with one service instance or lock per offering.
 
 ## 7. Concurrency and persistence
@@ -173,6 +176,32 @@ I4 holds because a learner joins the waitlist only when the course is full, and 
 - **Lock ordering:** the learner directory has its own short-lived lock. It never takes the roster lock, so the two cannot deadlock. Eligibility is read inside the roster transaction, which gives each decision a consistent point in time.
 - **Cost:** copy-on-write copies the roster once per operation, O(capacity + waitlist + removals). That is negligible for one offering. A DB adapter would use row locks instead.
 - **Deployment constraint:** state and lock live in one process, so the app must run with a **single worker** (uvicorn's default). A production version would move state to a database and use a transaction with row locking (e.g. `SELECT … FOR UPDATE` on the offering row) or an atomic conditional update on the seat count.
+
+## 7a. Error handling
+
+Expected business outcomes (full course, duplicate request, missing prerequisite) are **returned as `Result` values, never raised**. Exceptions are reserved for malformed input, transient failures and bugs:
+
+```
+WaitlistError                          (domain/errors.py: base for everything we raise)
+├── InvalidInputError (ValueError)     malformed ID, course code, offering config
+├── InvariantViolationError            a bug would break I1–I4; refused before commit
+└── ServiceUnavailableError            (application/errors.py: transient, retry)
+    ├── DependencyUnavailableError     learner-records system failed
+    └── TransactionTimeoutError        offering lock not acquired in time
+```
+
+| Failure | Where it is caught | HTTP response | State |
+|---|---|---|---|
+| Malformed body, path or ID; unknown field; bad JSON | FastAPI validation and `InvalidInputError` handler | 422 `invalid_request` with `errors[]` (location + message only; raw input is never echoed) | unchanged; no transaction is opened |
+| Learner-records system down | adapter raises `DependencyUnavailableError` | 503 `service_unavailable` + `Retry-After: 1` | rolled back (copy-on-write) |
+| Lock held too long (a stuck transaction) | `lock.acquire(timeout=5s)` raises `TransactionTimeoutError` | 503 + `Retry-After` | unchanged; the request never hangs |
+| A bug would corrupt state (e.g. overbooking) | repository checks `Roster.invariant_violations()` before commit | 500 `internal_error`, logged at ERROR | **refused**: never saved |
+| Any other unexpected exception | catch-all handler | 500 `internal_error`, traceback logged, **no internal details in the body**, `changed: null` (unknowable in general) | rolled back if raised inside the transaction |
+| Unknown route / wrong method | Starlette `HTTPException` handler | 404 `not_found` / 405 `method_not_allowed` (+ `Allow` header) | n/a |
+| App built without a service (wiring bug) | `get_service` raises `TypeError` | 500 `internal_error` | n/a |
+
+- **Adapters translate their own I/O errors** into `DependencyUnavailableError`. The application layer never catches broad exceptions, so a real bug is never disguised as "unavailable".
+- **Logging:** every use-case outcome is logged at INFO *after* commit, so logs never describe a rolled-back change. Removals from the waitlist are logged too. 503s are logged at WARNING, and 500s at ERROR with a traceback. Logs use lazy `%s` formatting and contain only opaque learner IDs. A sample server log is in `docs/evidence/server-log.txt`.
 
 ## 8. Assumptions
 
@@ -214,8 +243,24 @@ Every service test runs through `InvariantCheckingService` (`tests/conftest.py`)
 | AC5 invalid or duplicate drops, no corruption | `test_ac5_repeated_drop_returns_not_enrolled_and_changes_nothing`, `test_ac5_drop_of_registered_learner_who_never_enrolled`, `test_ac5_unknown_learner_is_reported_without_state_change`, `test_ac5_drop_of_waitlisted_learner_leaves_waitlist_without_promotion`, `test_ac5_malformed_learner_id_is_rejected_without_state_change` (16 cases), `test_ac5_malformed_learner_record_is_rejected` |
 | Assumptions A3, A6, data integrity | `test_reenroll_after_drop_*`, `test_rejoining_after_leaving_waitlist_goes_to_back`, `test_offering_rejects_*`, `test_snapshot_and_stored_records_cannot_be_mutated_from_outside` |
 | AC5 atomicity (rollback) | `tests/test_transactions.py::test_ac5_failure_during_promotion_rolls_back_the_whole_drop`, `test_service_recovers_after_a_rolled_back_failure` |
+| HTTP contract (all ACs via API) | `tests/test_api.py`: one test per status code and outcome; `test_ac5_malformed_enroll_request_returns_unified_422_without_state_change` (8 malformed bodies); `test_ac5_malformed_learner_id_in_path_returns_422`; `test_every_domain_outcome_maps_to_an_http_status`; `test_end_to_end_readme_scenario`; live-server transcript in `docs/evidence/demo-transcript.txt` |
+| Error handling (§7a) | `tests/test_error_handling.py`: 503 + Retry-After with rollback when records are down; 503 on lock timeout; generic 500 that is logged and leaks nothing; unified 404 and 405; null courses 422; missing service 500. `tests/test_transactions.py`: invariant guard refuses commit, bounded lock wait, malformed course collections |
 | Architecture (layer rule) | `tests/test_architecture.py::test_layer_respects_dependency_rule[*]`, `test_no_relative_imports_hide_dependencies` |
 | AC6 test coverage + concurrency | all of the above plus `tests/test_concurrency.py` |
 | AC7 AI use recorded | `docs/AI_USAGE_LOG.md` |
 
 Limitations and follow-up risks are summarised in the README.
+
+## 11. Engineering standards
+
+| Standard | How it is enforced |
+|---|---|
+| Static typing | `mypy --strict` (with the pydantic plugin) over `src/`; zero errors |
+| Lint and style | ruff, 20 rule families: pycodestyle, pyflakes, bugbear, naming, **Google-style docstrings on every public module, class and function**, pytest style, pylint subset, bandit security, no blind `except`, exception and logging hygiene, no `print`, no commented-out code |
+| Formatting | `ruff format`, 100-column lines |
+| Immutability | frozen dataclasses with `slots`; `kw_only` for the many-field `Result` and `Snapshot`; tuples and frozensets everywhere a value leaves the domain |
+| Named constants | no magic numbers in source (`MAX_COMPLETED_COURSES`, `DEFAULT_LOCK_TIMEOUT_SECONDS`, `RETRY_AFTER_SECONDS`, …) |
+| Comments | short, and only where the *why* is not obvious from the code (ordered-set dicts, check order, copy-on-write commit, rollback path) |
+| Architecture | `tests/test_architecture.py` enforces the layer dependency rule |
+| Test strength | `scripts/mutation_check.py` injects 11 deliberate bugs; all must be caught |
+| One command | `./scripts/check.sh` runs ruff, format check, mypy and pytest (`--mutation` adds the mutation check) |

@@ -21,6 +21,8 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 | 9 | 2026-11-28 | Milestone 2: design spec draft | Accepted | `docs/DESIGN.md`, `docs/PLAN.md`, this file |
 | 10 | 2026-11-28 | Milestone 3: domain service, tests first | Accepted as baseline | `src/waitlist/models.py`, `src/waitlist/service.py`, `tests/conftest.py`, `tests/test_service.py` |
 | 11 | 2026-11-28 | Architecture review → ports-and-adapters restructure | Accepted | `src/waitlist/{domain,application,infrastructure}/`, `main.py`, `tests/test_transactions.py`, `tests/test_architecture.py`, DESIGN §2/§7/§9 |
+| 12 | 2026-11-28 | Milestone 4: HTTP layer | Edited (see 13) | `src/waitlist/api/`, `main.py`, `tests/test_api.py`, `scripts/demo.sh`, `docs/evidence/demo-transcript.txt` |
+| 13 | 2026-11-28 | Coding standards, error handling, comments pass | Accepted | all `src/` modules, `domain/errors.py`, `application/errors.py`, `tests/test_error_handling.py`, `tests/test_transactions.py`, `scripts/check.sh`, `scripts/mutation_check.py`, DESIGN §7a/§11 |
 
 ---
 
@@ -207,5 +209,65 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 
     Originals restored → `68 passed`.
 - **Candidate prompt:** "commit"
+- **Decision:** Accepted.
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 12: Milestone 4, HTTP layer
+- **Prompt:** "commit" (approval of entry 11, which per the agreed workflow also starts the next milestone)
+- **AI action:**
+  1. **Tests first:** wrote `tests/test_api.py` (31 cases) and removed the scaffold smoke test. Ran them before implementing: collection error, because `waitlist.api` did not exist.
+  2. Built the `api/` package following the architecture:
+     - `schemas.py`: request/response models, separate from the domain types, with `extra="forbid"` and the shared `ID_PATTERN`.
+     - `errors.py`: `STATUS_BY_OUTCOME`, the single status table, plus handlers that turn FastAPI's 422 and the domain's `InvalidInputError` into the unified `ResultBody` (`outcome: "invalid_request"`, `errors[]`).
+     - `routes.py`: thin sync `def` endpoints.
+     - `app.py`: the `create_app(service)` factory.
+  3. Added the ASGI `app` to `main.py`, and added `api` to the architecture test (the API layer may not import infrastructure).
+  4. Wrote `scripts/demo.sh` (curl walkthrough) and ran it against a **real uvicorn server**. Transcript saved in `docs/evidence/demo-transcript.txt`.
+- **AI self-corrections after reviewing its own output:**
+  - The first demo did not show the agreed "revoked learner is warned on a repeat request" behaviour, so step 4b was added and the transcript re-captured.
+  - The validation handler used `assert isinstance(...)`, which Python strips under `-O`. Replaced with properly typed handlers.
+- **Verification:**
+  - `uv run pytest -q` → `99 passed`; ruff clean.
+  - Live server transcript, in order: 201 `enrolled` ×3 → 201 `waitlisted` ×2 → 200 `already_waitlisted` → 200 `already_waitlisted` with the `missing_prerequisites` warning after revocation → 200 `dropped` with `removed_from_waitlist: [L4]` and `promoted: L5` → 409 `not_enrolled` → 422 `invalid_request` → final state `enrolled: [L2, L3, L5]`, `waitlist: []`.
+  - **API mutation checks:** (A1) mapping the repeated drop to 200 instead of 409 → 2 failed; (A2) removing the `InvalidInputError` handler → 1 failed (the request would have produced a 500). Restored → `99 passed`.
+- **Known gap at this point:** unknown routes and wrong methods kept FastAPI's default 404/405 body. This was closed in entry 13.
+- **Decision:** Edited. Instead of approving, the candidate asked for a coding-standards and error-handling pass first (entry 13).
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 13: Coding standards, error handling, comments
+- **Prompt:** "how is your coding stanadard, you can use good coding standards also and error handling to be also good, that you want handle most of the possible errors and put the comments in code, wherever you think code is hard to understand if not known that to not put too lengthy comments, if needed put them in multiple lines"
+- **AI action, measured first:**
+  - Added `mypy --strict` and ran ruff with about 20 rule families **before** changing code.
+  - **Baseline:** 3 mypy errors; about 40 public classes and functions without docstrings; magic numbers; mixed positional and keyword `Result(...)` calls.
+- **Error-handling gaps the AI found:**
+
+  | # | Gap |
+  |---|---|
+  | E1 | Unexpected exceptions returned a plain-text 500 and were not logged |
+  | E2 | A records-system failure returned 500 rather than 503 |
+  | E3 | **A lock wait with no timeout could hang a request forever** |
+  | E4 | Unknown routes and wrong methods returned a non-unified body |
+  | E5 | `completed_courses: null` → `TypeError` → 500 |
+  | E6 | Bare `AssertionError` |
+  | E7 | **Nothing stopped a bug from committing corrupt state** |
+  | E8 | A wiring bug surfaced as an obscure `AttributeError` |
+  | E9 | **No logging at all** |
+  | E10 | No exception hierarchy |
+- **Changes:**
+  - **Exception hierarchy:** `WaitlistError` → `InvalidInputError`, `InvariantViolationError`, and `ServiceUnavailableError` (→ `DependencyUnavailableError`, `TransactionTimeoutError`).
+  - **Repository:** bounded lock wait (5 s → 503), and an **invariant check before commit**, like a database CHECK constraint (E3, E7).
+  - **API:** handlers for 503 + `Retry-After`, 404/405 in the unified shape, and a catch-all 500 that logs the traceback and leaks no internals (E1, E2, E4).
+  - **Validation:** `None` and non-iterable courses now give 422 (E5). `InvariantViolationError` replaces `AssertionError` (E6). `get_service` validates the wiring (E8).
+  - **Logging:** structured INFO logs written **after commit**, WARNING for 503s, ERROR for 500s (E9, E10).
+  - **Standards:** Google-style docstrings on every public item; `Final` named constants; `kw_only` on `Result` and `Snapshot`; `TypeGuard` validators (no casts); short comments only where the *why* is not obvious (ordered-set dicts, check order, rollback path, `fullmatch`, `object.__setattr__` in a frozen dataclass).
+  - **Tooling:** `scripts/check.sh` runs every gate in one command. `scripts/mutation_check.py` is a re-runnable version of the deliberate-bug check.
+- **AI self-corrections:**
+  - A new test first used `pytest.raises(Exception)` plus a check on the exception's name and an import inside a function. Rewritten to `pytest.raises(InvalidInputError)` before running.
+  - Lint findings were **fixed, not suppressed**: `_unchanged()` was simplified to satisfy the too-many-arguments rule; `logger.exception` outside an except block became `logger.error(..., exc_info=exc)`; the misconfiguration error became a `TypeError`.
+- **Verification:**
+  - `./scripts/check.sh` → ruff clean, format clean, **`mypy --strict`: 0 issues in 17 files**, **113 passed**.
+  - `scripts/mutation_check.py` → **11/11 deliberate bugs caught**, including the four new ones: invariant guard removed, 503 handler removed, 404/405 handler removed, catch-all 500 handler removed.
+  - Live server re-run: demo transcript unchanged in behaviour. `PATCH /offering` returns the unified 405. `docs/evidence/server-log.txt` shows the structured logs, including `removed_from_waitlist learner=L4 reason=prerequisites_not_met`.
+- **Candidate prompt:** "commit" (committed together with Milestone 4)
 - **Decision:** Accepted.
 - **Candidate review notes:** _to be completed by the candidate_

@@ -25,11 +25,48 @@ line-length = 100
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+select = [
+    "E", "W", "F",   # pycodestyle + pyflakes
+    "I",             # import order
+    "B",             # bugbear: likely bugs
+    "UP",            # modern syntax
+    "SIM", "C4", "PIE", "RET", "PERF",  # simplifications
+    "RUF",           # ruff-specific
+    "N",             # pep8 naming
+    "D",             # docstrings (google convention, see below)
+    "PT",            # pytest style
+    "PL",            # pylint subset
+    "S",             # bandit security checks
+    "BLE",           # no blind `except Exception`
+    "TRY",           # exception-handling hygiene
+    "G", "LOG",      # logging hygiene (lazy % formatting)
+    "T20",           # no print()
+    "ERA",           # no commented-out code
+]
+ignore = [
+    "D105", "D107",  # magic methods / __init__ are documented at class level
+    "TRY003",        # descriptive messages on domain exceptions are intentional
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+# Tests: plain asserts, literal expected values, private access to simulate bugs,
+# and descriptive test names instead of docstrings.
+"tests/**" = ["S101", "PLR2004", "SLF001", "D100", "D101", "D102", "D103", "D107"]
+# Scripts are CLI tools: printing to stdout is their job.
+"scripts/**" = ["T201"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+plugins = ["pydantic.mypy"]
 
 [dependency-groups]
 dev = [
     "httpx2>=2.16.2",
+    "mypy>=2.4.1",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]

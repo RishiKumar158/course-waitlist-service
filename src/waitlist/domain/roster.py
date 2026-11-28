@@ -1,11 +1,11 @@
 """Roster: the pure domain aggregate for one offering's seats and waitlist.
 
-All enrollment, drop and promotion rules live here (docs/DESIGN.md §4). The Roster does
-no I/O and knows nothing about locks, storage or HTTP:
+All enrollment, drop and promotion rules live here (docs/DESIGN.md §4). The Roster
+does no I/O and knows nothing about locks, storage or HTTP:
 
 * eligibility data is passed in by the caller (a learner's completed courses, or a
-  lookup function for waitlist heads during promotion);
-* atomicity and isolation are the repository's job (application/ports.py), which runs
+  lookup function used for waitlist heads during promotion);
+* atomicity and isolation belong to the repository (application/ports.py), which runs
   each operation against a private working copy obtained via ``copy()``.
 
 The Roster assumes the learner exists; the application layer rejects unknown learners.
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from waitlist.domain.errors import InvariantViolationError
 from waitlist.domain.models import (
     Offering,
     Outcome,
@@ -25,24 +26,29 @@ from waitlist.domain.models import (
     WaitlistRemoval,
 )
 
-#: Returns the completed courses of a learner (used for waitlist heads at promotion).
+#: Returns a learner's completed courses (used for waitlist heads at promotion).
 CompletedCoursesLookup = Callable[[str], frozenset[str]]
 
 
 class Roster:
+    """Seats and FIFO waitlist for one offering, plus the rules that govern them."""
+
     def __init__(self, offering: Offering) -> None:
         self._offering = offering
-        # dicts used as ordered sets: insertion order, O(1) membership and removal.
+        # Python dicts keep insertion order, so dict[str, None] works as an ordered set:
+        # O(1) membership and O(1) removal from ANY position (needed when a learner
+        # leaves the middle of the waitlist), which a list or deque cannot offer.
         self._enrolled: dict[str, None] = {}
-        self._waitlist: dict[str, None] = {}  # FIFO: first key is the head
+        self._waitlist: dict[str, None] = {}  # first key = head of the queue
         self._removals: list[WaitlistRemoval] = []
 
     @property
     def offering(self) -> Offering:
+        """The offering this roster belongs to."""
         return self._offering
 
     def copy(self) -> Roster:
-        """Independent working copy (for copy-on-write transactions)."""
+        """Return an independent working copy (used for copy-on-write transactions)."""
         clone = Roster(self._offering)
         clone._enrolled = dict(self._enrolled)
         clone._waitlist = dict(self._waitlist)
@@ -52,31 +58,36 @@ class Roster:
     # ------------------------------------------------------------------ commands
 
     def enroll(self, learner_id: str, completed_courses: frozenset[str]) -> Result:
-        """Enroll if a seat is free, otherwise waitlist. Check order: DESIGN §4.2 (rows 2-6)."""
+        """Enroll the learner if a seat is free, otherwise add them to the waitlist.
+
+        Checks run in a fixed order (DESIGN §4.2): duplicates are answered BEFORE the
+        prerequisite check, so a repeated request always returns the learner's
+        existing state and never changes it.
+        """
         course = self._offering.course_code
+        missing = self.missing_prerequisites(completed_courses)
 
         if learner_id in self._enrolled:
-            return Result(
+            return self._unchanged(
                 Outcome.ALREADY_ENROLLED,
                 learner_id,
-                changed=False,
-                status=Status.ENROLLED,
-                message=f"{learner_id} is already enrolled in {course}.",
+                Status.ENROLLED,
+                f"{learner_id} is already enrolled in {course}.",
             )
-
-        missing = self.missing_prerequisites(completed_courses)
 
         if learner_id in self._waitlist:
             position = self._position(learner_id)
             message = f"{learner_id} is already waitlisted for {course} at position {position}."
             if missing:
+                # Eligibility is only enforced at the head of the queue (DESIGN A2),
+                # so the learner stays queued, but we warn them now.
                 message += (
                     f" Warning: missing {', '.join(missing)}; they will be removed from the "
                     "waitlist if still ineligible when they reach the front."
                 )
             return Result(
-                Outcome.ALREADY_WAITLISTED,
-                learner_id,
+                outcome=Outcome.ALREADY_WAITLISTED,
+                learner_id=learner_id,
                 changed=False,
                 status=Status.WAITLISTED,
                 message=message,
@@ -86,8 +97,8 @@ class Roster:
 
         if missing:
             return Result(
-                Outcome.PREREQUISITES_NOT_MET,
-                learner_id,
+                outcome=Outcome.PREREQUISITES_NOT_MET,
+                learner_id=learner_id,
                 changed=False,
                 status=Status.NONE,
                 message=f"{learner_id} cannot enroll in {course}: missing {', '.join(missing)}.",
@@ -97,18 +108,18 @@ class Roster:
         if self._has_free_seat():
             self._enrolled[learner_id] = None
             return Result(
-                Outcome.ENROLLED,
-                learner_id,
+                outcome=Outcome.ENROLLED,
+                learner_id=learner_id,
                 changed=True,
                 status=Status.ENROLLED,
                 message=f"{learner_id} enrolled in {course}.",
             )
 
-        self._waitlist[learner_id] = None
+        self._waitlist[learner_id] = None  # appended at the tail
         position = len(self._waitlist)
         return Result(
-            Outcome.WAITLISTED,
-            learner_id,
+            outcome=Outcome.WAITLISTED,
+            learner_id=learner_id,
             changed=True,
             status=Status.WAITLISTED,
             message=f"{course} is full; {learner_id} waitlisted at position {position}.",
@@ -116,7 +127,12 @@ class Roster:
         )
 
     def drop(self, learner_id: str, completed_courses_of: CompletedCoursesLookup) -> Result:
-        """Drop an enrolled learner (then promote) or remove a waitlisted one. DESIGN §4.3."""
+        """Drop an enrolled learner (then promote) or remove a waitlisted one (DESIGN §4.3).
+
+        Args:
+            learner_id: the learner making the request.
+            completed_courses_of: eligibility lookup for waitlist heads during promotion.
+        """
         course = self._offering.course_code
 
         if learner_id in self._enrolled:
@@ -130,8 +146,8 @@ class Roster:
             ]
             parts.append(f"{promoted} promoted." if promoted else "No one promoted.")
             return Result(
-                Outcome.DROPPED,
-                learner_id,
+                outcome=Outcome.DROPPED,
+                learner_id=learner_id,
                 changed=True,
                 status=Status.NONE,
                 message=" ".join(parts),
@@ -140,29 +156,31 @@ class Roster:
             )
 
         if learner_id in self._waitlist:
+            # Leaving the queue frees no seat, so nobody is promoted.
             del self._waitlist[learner_id]
             return Result(
-                Outcome.LEFT_WAITLIST,
-                learner_id,
+                outcome=Outcome.LEFT_WAITLIST,
+                learner_id=learner_id,
                 changed=True,
                 status=Status.NONE,
                 message=f"{learner_id} left the {course} waitlist; no seat opened.",
             )
 
-        return Result(
+        return self._unchanged(
             Outcome.NOT_ENROLLED,
             learner_id,
-            changed=False,
-            status=Status.NONE,
-            message=f"{learner_id} is not enrolled in or waitlisted for {course}.",
+            Status.NONE,
+            f"{learner_id} is not enrolled in or waitlisted for {course}.",
         )
 
     # ------------------------------------------------------------------- queries
 
     def missing_prerequisites(self, completed_courses: frozenset[str]) -> tuple[str, ...]:
+        """Return the offering's prerequisites the learner lacks, sorted (empty = eligible)."""
         return tuple(sorted(self._offering.prerequisites - completed_courses))
 
     def snapshot(self) -> Snapshot:
+        """Return an immutable copy of the current state."""
         return Snapshot(
             offering_id=self._offering.offering_id,
             course_code=self._offering.course_code,
@@ -172,6 +190,21 @@ class Roster:
             waitlist=tuple(self._waitlist),
             removals=tuple(self._removals),
         )
+
+    def invariant_violations(self) -> list[str]:
+        """Return the structural invariants (DESIGN §5, I1-I4) that are broken, if any.
+
+        Uniqueness (I3) is guaranteed by the dict keys, so only I1, I2 and I4 need
+        checking. Repositories call this before committing, like a DB CHECK constraint.
+        """
+        violations = []
+        if len(self._enrolled) > self._offering.capacity:
+            violations.append("I1: enrolled exceeds capacity")
+        if self._enrolled.keys() & self._waitlist.keys():
+            violations.append("I2: learner both enrolled and waitlisted")
+        if self._waitlist and self._has_free_seat():
+            violations.append("I4: free seat while learners are waiting")
+        return violations
 
     # ------------------------------------------------------------------- private
 
@@ -187,14 +220,14 @@ class Roster:
         promoted: str | None = None
         removed: list[WaitlistRemoval] = []
         while self._has_free_seat() and self._waitlist:
-            head = next(iter(self._waitlist))
+            head = next(iter(self._waitlist))  # oldest entry = first inserted key
             del self._waitlist[head]
             missing = self.missing_prerequisites(completed_courses_of(head))
             if missing:
                 removal = WaitlistRemoval(head, RemovalReason.PREREQUISITES_NOT_MET, missing)
                 self._removals.append(removal)
                 removed.append(removal)
-                continue
+                continue  # try the next learner for the same seat
             self._enrolled[head] = None
             promoted = head
         return promoted, tuple(removed)
@@ -207,4 +240,11 @@ class Roster:
         for index, queued in enumerate(self._waitlist, start=1):
             if queued == learner_id:
                 return index
-        raise AssertionError(f"{learner_id} is not on the waitlist")  # caller checked
+        raise InvariantViolationError(f"{learner_id} expected on the waitlist but not found")
+
+    @staticmethod
+    def _unchanged(outcome: Outcome, learner_id: str, status: Status, message: str) -> Result:
+        """Build a Result for a request that was answered without changing state."""
+        return Result(
+            outcome=outcome, learner_id=learner_id, changed=False, status=status, message=message
+        )

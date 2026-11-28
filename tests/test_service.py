@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 
+from waitlist.domain.errors import InvalidInputError
 from waitlist.domain.models import (
     Offering,
     Outcome,
@@ -383,7 +384,7 @@ def test_ac5_malformed_learner_id_is_rejected_without_state_change(operation, ba
     service.enroll("L1")
     before = service.snapshot()
 
-    with pytest.raises(ValueError):
+    with pytest.raises(InvalidInputError):
         getattr(service, operation)(bad_id)
 
     assert service.snapshot() == before
@@ -396,7 +397,7 @@ def test_ac5_malformed_learner_id_is_rejected_without_state_change(operation, ba
 def test_ac5_malformed_learner_record_is_rejected(learner_id, courses):
     service = build_service(Offering("CS201-TEST", "CS201", 1, frozenset({"CS101"})))
 
-    with pytest.raises(ValueError):
+    with pytest.raises(InvalidInputError):
         service.upsert_learner(learner_id, courses)
 
     assert service.snapshot().enrolled == ()
@@ -443,12 +444,12 @@ def test_rejoining_after_leaving_waitlist_goes_to_back(make_service):
 
 @pytest.mark.parametrize("capacity", [0, -1, True, 1.5, "3"])
 def test_offering_rejects_invalid_capacity(capacity):
-    with pytest.raises(ValueError):
+    with pytest.raises(InvalidInputError):
         Offering("CS201-TEST", "CS201", capacity, frozenset())
 
 
 def test_offering_rejects_course_as_its_own_prerequisite():
-    with pytest.raises(ValueError):
+    with pytest.raises(InvalidInputError):
         Offering("CS201-TEST", "CS201", 1, frozenset({"cs201"}))
 
 
