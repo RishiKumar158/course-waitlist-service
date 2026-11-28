@@ -1,6 +1,6 @@
 # Design Specification: Course Waitlist Slice
 
-Status: draft for candidate review (Milestone 2). The section on test traceability is completed as tests land.
+Status: revised after the architecture review (AI log entry 11). Test traceability (§10) is updated as tests land.
 
 ## 1. Purpose and scope
 
@@ -13,22 +13,43 @@ The service handles **one course offering**: enrolling learners, dropping them, 
 | Minimal learner-record endpoint so eligibility can change | Persistence or a database, deployment |
 | Thread-safe state for concurrent requests | Configurable policy engine |
 
-## 2. Service boundary
+## 2. Architecture and service boundary
+
+A light **ports and adapters** (layered) structure. Dependencies point **inward only**, and `tests/test_architecture.py` enforces this by parsing every module's imports.
 
 ```
- HTTP client ──▶ api.py (FastAPI)            thin: validation, status-code mapping, JSON shape
-                   │  sync def endpoints → threadpool (requests run concurrently)
-                   ▼
-                 service.py  EnrollmentService   ALL business rules + one lock
-                   │
-                   ▼
-                 in-memory state (dicts) ── owned exclusively by the service instance
+                    ┌─────────────────────────────────────────────────────────┐
+ HTTP client ──▶    │ api/          FastAPI: schemas, routes, error mapping   │  (Milestone 4)
+                    └──────────────────────────┬──────────────────────────────┘
+                                               ▼ calls
+                    ┌─────────────────────────────────────────────────────────┐
+                    │ application/  EnrollmentService (use cases)             │
+                    │               ports.py: RosterRepository, LearnerDirectory
+                    └──────────────────────────┬──────────────────────────────┘
+                                               ▼ delegates decisions to
+                    ┌─────────────────────────────────────────────────────────┐
+                    │ domain/       Roster (ALL rules), value types, errors   │  pure: no I/O,
+                    └─────────────────────────────────────────────────────────┘  no locks, no HTTP
+                                               ▲ implements ports (uses domain)
+                    ┌─────────────────────────────────────────────────────────┐
+                    │ infrastructure/ InMemoryRosterRepository (lock +        │
+                    │                 copy-on-write), InMemoryLearnerDirectory│
+                    └─────────────────────────────────────────────────────────┘
+  main.py: composition root, the only module that names concrete adapters
 ```
 
-- **`EnrollmentService`** (framework-free Python) is the boundary that matters. It owns the offering's state and enforces every rule and invariant. Tests exercise it directly.
-- **`api.py`** only translates HTTP to service calls and back. It adds no rules, so the HTTP layer can't bypass an invariant.
-- **Learner records** (`PUT /learners/{id}`) stand in for an external academic-records system. They exist so prerequisite eligibility can be set and changed. In a real system this would be a read-only lookup against another service.
-- `create_app(service)` builds the app around a given service instance, so every test gets a fresh, isolated store.
+| Layer | Module(s) | Responsibility | May depend on |
+|---|---|---|---|
+| Domain | `domain/models.py`, `domain/roster.py` | Value types, validation, `InvalidInputError`; the `Roster` aggregate with every enroll, drop and promotion rule | nothing (stdlib only, no `threading`) |
+| Application | `application/service.py`, `application/ports.py` | One use case per method: validate input → open **one** transaction → look up learner records → delegate to `Roster` → return its `Result` | domain |
+| Infrastructure | `infrastructure/memory.py` | Adapters for the ports: storage, locking, rollback | domain |
+| API | `api/` (Milestone 4) | HTTP ↔ use-case translation only: validation, status codes, JSON | application, domain |
+| Composition | `main.py` | Builds `Offering` + adapters + service (+ app) | everything |
+
+- **The boundary that matters is `EnrollmentService`.** Callers can only change state through its use cases, and each one is a single atomic transaction. The domain `Roster` makes every decision, so no layer can bypass an invariant.
+- **Ports keep storage swappable.** A database adapter would implement `RosterRepository.transaction()` as a DB transaction that locks the offering row. Nothing in the domain or application layers would change.
+- **Learner records** sit behind the `LearnerDirectory` port. They stand in for an external academic-records system, and `PUT /learners/{id}` exists so eligibility can be set and changed. Because they are behind a port, tests can substitute a failing records system (`tests/test_transactions.py`).
+- `build_service(offering)` in `main.py` creates a fresh, isolated service. Tests use it, and the HTTP app is built around one.
 
 ## 3. Data model
 
@@ -55,7 +76,7 @@ Eligibility is evaluated:
 ### 4.2 Enroll: fixed check order
 | # | Condition | Outcome | State change |
 |---|---|---|---|
-| 1 | Learner unknown | `unknown_learner` | none |
+| 1 | Learner unknown (checked in the application layer) | `unknown_learner` | none |
 | 2 | Already enrolled | `already_enrolled` (idempotent) | none |
 | 3 | Already waitlisted | `already_waitlisted` with current position, plus `missing_prerequisites` as a warning if they have become ineligible | none |
 | 4 | Prerequisites missing | `prerequisites_not_met` with the missing courses | none (also when full, so an ineligible learner never joins the waitlist) |
@@ -67,7 +88,7 @@ Duplicate checks (2 and 3) run before the eligibility check (4). A repeat reques
 ### 4.3 Drop
 | Condition | Outcome | State change |
 |---|---|---|
-| Learner unknown | `unknown_learner` | none |
+| Learner unknown (application layer) | `unknown_learner` | none |
 | Enrolled | `dropped`, plus `promoted` and `removed_from_waitlist` | seat freed, then promotion runs |
 | Waitlisted | `left_waitlist` (assumption A4) | removed from the waitlist; no seat opened, so no promotion |
 | Neither (includes a repeated drop) | `not_enrolled` | none |
@@ -143,8 +164,14 @@ I4 holds because a learner joins the waitlist only when the course is full, and 
 ## 7. Concurrency and persistence
 
 - **Persistence:** in memory, for the lifetime of the process, as the brief allows. State is lost on restart.
-- **Concurrency:** the endpoints are synchronous `def` functions, so FastAPI runs them in a threadpool and requests really do execute at the same time. Every public service method holds a single `threading.Lock` across its whole check-then-act sequence (check duplicate → check eligibility → check capacity → write). Two requests can therefore never both see "one seat left". `snapshot()` copies state under the lock and returns immutable tuples, so readers never see a half-applied operation.
-- **Lock discipline:** only public methods acquire the lock (it is non-reentrant). Private `_helpers` such as `_promote()` assume it is already held, so `drop()` calling `_promote()` cannot deadlock.
+- **Unit of work:** every use case runs inside exactly one `RosterRepository.transaction()`. The port's contract promises **isolation** (no concurrent transaction on the offering) and **atomicity** (commit on normal exit, full rollback if the block raises).
+- **In-memory implementation** (`InMemoryRosterRepository`):
+  - *Isolation:* one `threading.Lock` per roster is held for the whole transaction. The full check-then-act sequence (duplicate? eligible? seat free? write) can therefore never interleave with another request, and two requests can never both see "one seat left".
+  - *Atomicity, by copy-on-write:* the transaction works on `Roster.copy()`, which replaces the committed roster only on success. If the learner-records lookup fails halfway through a promotion, the drop is rolled back entirely (`tests/test_transactions.py`).
+  - Snapshots are taken under the lock as immutable tuples, so readers never see a half-applied operation.
+- **Real concurrency:** the endpoints are synchronous `def` functions, so FastAPI runs them in a threadpool and requests really do execute at the same time.
+- **Lock ordering:** the learner directory has its own short-lived lock. It never takes the roster lock, so the two cannot deadlock. Eligibility is read inside the roster transaction, which gives each decision a consistent point in time.
+- **Cost:** copy-on-write copies the roster once per operation, O(capacity + waitlist + removals). That is negligible for one offering. A DB adapter would use row locks instead.
 - **Deployment constraint:** state and lock live in one process, so the app must run with a **single worker** (uvicorn's default). A production version would move state to a database and use a transaction with row locking (e.g. `SELECT … FOR UPDATE` on the offering row) or an atomic conditional update on the seat count.
 
 ## 8. Assumptions
@@ -167,7 +194,9 @@ I4 holds because a learner joins the waitlist only when the course is full, and 
 | Ineligible-at-front policy | Skip and remove | Skip and retain; block the seat | Simple and deterministic; seats are never left idle; no stale entries to re-scan |
 | When eligibility is re-checked | When the learner reaches the front | Eagerly, when the learner record changes | Matches the brief's "when an ineligible learner reaches the front"; one place where removal happens |
 | Duplicate enroll response | 200, idempotent | 409 | Safe client retries; still clearly signalled by `outcome` and `changed=false` |
-| Concurrency control | One process-wide lock | Per-learner locks; optimistic versioning | Capacity is a shared resource, so every write touches it; one lock is simplest and correct at this scale |
+| Concurrency control | One lock per roster, held for the whole transaction | Per-learner locks; optimistic versioning | Capacity is a shared resource, so every write touches it; one lock is simplest and correct at this scale |
+| Architecture | Light ports and adapters (4 layers, ~10 modules) | Flat module; full hexagonal/DDD with events and a DI container | Shows clearly where a database would plug in, keeps the rules pure and unit-testable, and enables rollback. Heavier patterns would be disproportionate for a single bounded slice |
+| Atomicity | Copy-on-write per transaction | Mutate in place (no rollback) | A failure halfway through a drop must not leave a learner removed without promotion (AC5) |
 | Store | In-memory dicts | SQLite | The brief says not to add a database without a starter; dicts keep the focus on the rules |
 
 ## 10. Acceptance criteria → tests
@@ -184,6 +213,8 @@ Every service test runs through `InvariantCheckingService` (`tests/conftest.py`)
 | AC4 ineligible not enrolled or promoted, policy consistent | `test_ac4_full_course_rejects_ineligible_learner_without_waitlisting`, `test_ac4_ineligible_head_is_removed_and_next_eligible_promoted`, `test_ac4_consecutive_ineligible_heads_are_all_skipped_in_order`, `test_ac4_all_ineligible_waitlist_leaves_seat_open_and_waitlist_empty`, `test_ac4_ineligible_learner_behind_eligible_head_is_not_removed_early`, `test_ac4_removed_learner_is_not_reconsidered_on_a_later_drop`, `test_ac4_removed_learner_rejoins_at_back_once_eligible`, `test_ac4_revoked_waitlisted_learner_is_warned_on_repeat_request`, `test_ac4_enrolled_learner_keeps_seat_when_prerequisite_revoked` |
 | AC5 invalid or duplicate drops, no corruption | `test_ac5_repeated_drop_returns_not_enrolled_and_changes_nothing`, `test_ac5_drop_of_registered_learner_who_never_enrolled`, `test_ac5_unknown_learner_is_reported_without_state_change`, `test_ac5_drop_of_waitlisted_learner_leaves_waitlist_without_promotion`, `test_ac5_malformed_learner_id_is_rejected_without_state_change` (16 cases), `test_ac5_malformed_learner_record_is_rejected` |
 | Assumptions A3, A6, data integrity | `test_reenroll_after_drop_*`, `test_rejoining_after_leaving_waitlist_goes_to_back`, `test_offering_rejects_*`, `test_snapshot_and_stored_records_cannot_be_mutated_from_outside` |
+| AC5 atomicity (rollback) | `tests/test_transactions.py::test_ac5_failure_during_promotion_rolls_back_the_whole_drop`, `test_service_recovers_after_a_rolled_back_failure` |
+| Architecture (layer rule) | `tests/test_architecture.py::test_layer_respects_dependency_rule[*]`, `test_no_relative_imports_hide_dependencies` |
 | AC6 test coverage + concurrency | all of the above plus `tests/test_concurrency.py` |
 | AC7 AI use recorded | `docs/AI_USAGE_LOG.md` |
 

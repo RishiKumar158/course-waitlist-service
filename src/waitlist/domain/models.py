@@ -1,7 +1,7 @@
-"""Value types for the course waitlist slice.
+"""Domain value types, enums, validation and errors.
 
-Everything here is immutable (frozen dataclasses, tuples, frozensets), so values handed
-out by the service can never be used to alter its internal state.
+Pure Python with no framework imports. Everything is immutable (frozen dataclasses,
+tuples, frozensets), so values handed out of the domain can never alter its state.
 """
 
 from __future__ import annotations
@@ -11,35 +11,39 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
-#: Shared by the service and the HTTP layer so both validate identically.
+#: Shared by the domain and the HTTP layer so both validate identically.
 ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 _ID_RE = re.compile(ID_PATTERN)
 
 
+class InvalidInputError(ValueError):
+    """Malformed input (bad ID, course code or offering config). Never changes state."""
+
+
 def validate_learner_id(learner_id: object) -> str:
-    """Return ``learner_id`` unchanged if well-formed, else raise ``ValueError``.
+    """Return ``learner_id`` unchanged if well-formed, else raise ``InvalidInputError``.
 
     Learner IDs are opaque and case-sensitive, so no normalisation is applied.
     """
     if not isinstance(learner_id, str) or not _ID_RE.fullmatch(learner_id):
-        raise ValueError(f"invalid learner id: {learner_id!r}")
+        raise InvalidInputError(f"invalid learner id: {learner_id!r}")
     return learner_id
 
 
 def normalize_course_code(code: object) -> str:
-    """Trim and upper-case a course code; raise ``ValueError`` if malformed."""
+    """Trim and upper-case a course code; raise ``InvalidInputError`` if malformed."""
     if not isinstance(code, str):
-        raise ValueError(f"invalid course code: {code!r}")
+        raise InvalidInputError(f"invalid course code: {code!r}")
     normalized = code.strip().upper()
     if not _ID_RE.fullmatch(normalized):
-        raise ValueError(f"invalid course code: {code!r}")
+        raise InvalidInputError(f"invalid course code: {code!r}")
     return normalized
 
 
 def normalize_course_codes(codes: Iterable[str]) -> frozenset[str]:
     # A bare string is iterable, but "CS101" must not become {"C", "S", "1", "0"}.
     if isinstance(codes, str):
-        raise ValueError("expected a collection of course codes, not a single string")
+        raise InvalidInputError("expected a collection of course codes, not a single string")
     return frozenset(normalize_course_code(code) for code in codes)
 
 
@@ -53,8 +57,6 @@ class Outcome(StrEnum):
     DROPPED = "dropped"
     LEFT_WAITLIST = "left_waitlist"
     NOT_ENROLLED = "not_enrolled"
-    #: Produced only by the HTTP layer for malformed input; the service raises ValueError.
-    INVALID_REQUEST = "invalid_request"
 
 
 class Status(StrEnum):
@@ -78,18 +80,18 @@ class Offering:
 
     def __post_init__(self) -> None:
         if not isinstance(self.offering_id, str) or not _ID_RE.fullmatch(self.offering_id):
-            raise ValueError(f"invalid offering id: {self.offering_id!r}")
+            raise InvalidInputError(f"invalid offering id: {self.offering_id!r}")
         # bool is a subclass of int; Offering(capacity=True) must not mean capacity 1.
         if (
             isinstance(self.capacity, bool)
             or not isinstance(self.capacity, int)
             or self.capacity < 1
         ):
-            raise ValueError(f"capacity must be an integer >= 1, got {self.capacity!r}")
+            raise InvalidInputError(f"capacity must be an integer >= 1, got {self.capacity!r}")
         course_code = normalize_course_code(self.course_code)
         prerequisites = normalize_course_codes(self.prerequisites)
         if course_code in prerequisites:
-            raise ValueError(f"{course_code} cannot be its own prerequisite")
+            raise InvalidInputError(f"{course_code} cannot be its own prerequisite")
         object.__setattr__(self, "course_code", course_code)
         object.__setattr__(self, "prerequisites", prerequisites)
 

@@ -1,5 +1,7 @@
 > Implementation plan produced with AI assistance (Claude Code) on 2026-11-28 and approved by the candidate after one requested revision (see docs/AI_USAGE_LOG.md, entries 6–7). Kept as evidence of task decomposition; docs/DESIGN.md is the authoritative design.
 
+> **Revised after approval:** the module layout below was superseded by a light ports-and-adapters architecture at the candidate's request (AI log entry 11; DESIGN §2). Behaviour, milestones and verification approach are unchanged.
+
 # Plan: Course Waitlist service (AI-assisted engineering assessment), revision 2
 
 ## Context

@@ -13,8 +13,9 @@ from collections.abc import Callable, Iterable
 
 import pytest
 
-from waitlist.models import Offering, Outcome, Result, Snapshot
-from waitlist.service import EnrollmentService
+from waitlist.application.service import EnrollmentService
+from waitlist.domain.models import Offering, Outcome, Result, Snapshot
+from waitlist.main import build_service
 
 
 def _norm(codes: Iterable[str]) -> frozenset[str]:
@@ -110,6 +111,6 @@ def make_service() -> ServiceFactory:
             capacity=capacity,
             prerequisites=frozenset(prerequisites),
         )
-        return InvariantCheckingService(EnrollmentService(offering))
+        return InvariantCheckingService(build_service(offering))
 
     return factory

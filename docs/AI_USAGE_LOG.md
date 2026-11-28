@@ -20,6 +20,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 | 8 | 2026-11-28 | Milestone 1: project scaffold | Accepted | `pyproject.toml`, `.gitignore`, `tests/test_smoke.py` (commit `4675d51`) |
 | 9 | 2026-11-28 | Milestone 2: design spec draft | Accepted | `docs/DESIGN.md`, `docs/PLAN.md`, this file |
 | 10 | 2026-11-28 | Milestone 3: domain service, tests first | Accepted as baseline | `src/waitlist/models.py`, `src/waitlist/service.py`, `tests/conftest.py`, `tests/test_service.py` |
+| 11 | 2026-11-28 | Architecture review → ports-and-adapters restructure | Accepted | `src/waitlist/{domain,application,infrastructure}/`, `main.py`, `tests/test_transactions.py`, `tests/test_architecture.py`, DESIGN §2/§7/§9 |
 
 ---
 
@@ -164,4 +165,47 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 
     Original restored → `58 passed`.
 - **Decision:** Accepted as a working baseline and committed. The candidate then asked for an architecture review (entry 11), so the code was restructured in a separate commit.
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 11: Architecture review → ports-and-adapters restructure
+- **Prompt:** "i forgot to mention you that the architecture of this project also to be good, once check"
+- **AI response (summary):** reviewed the Milestone 3 code and found 7 architectural weaknesses:
+  1. `EnrollmentService` mixed the rules, the storage and the locking.
+  2. There was no persistence interface, so a database would have meant rewriting the service.
+  3. Learner records were not separated, even though the design calls them an external system.
+  4. There was **no rollback**, so a mid-operation failure would leave state partly changed.
+  5. The HTTP-only `INVALID_REQUEST` sat in the domain enum.
+  6. Validation errors were bare `ValueError`.
+  7. There was no single place wiring the components together (composition root).
+- **Options offered:** light ports and adapters (recommended); keep flat and tidy up; full hexagonal/DDD (flagged as likely over-engineering for a 7–8 h slice).
+- **Answers:**
+  - *Architecture?* → **Light ports and adapters**
+  - *History?* → **Commit Milestone 3 first, then refactor separately**, so git shows behaviour was preserved
+- **AI action:**
+  - Committed the baseline (`8b7c1fe`), then restructured with `git mv`, so history follows the code:
+    - `domain/roster.py`: pure `Roster` holding every rule, with no lock, I/O or HTTP. Eligibility data is passed in.
+    - `application/ports.py`: `RosterRepository` (transaction contract: isolation and atomicity) and `LearnerDirectory`.
+    - `application/service.py`: thin use cases, one transaction each.
+    - `infrastructure/memory.py`: in-memory adapters; lock for isolation, **copy-on-write for rollback**.
+    - `main.py`: composition root.
+  - Added `InvalidInputError(ValueError)` and removed `INVALID_REQUEST` from the domain.
+  - Added two new kinds of test:
+    - `test_transactions.py`: a test double for a failing records system shows a drop that fails during promotion is fully rolled back.
+    - `test_architecture.py`: parses imports and enforces the layer rule.
+- **Verification:**
+  - **The behaviour tests are unchanged.** `git diff 8b7c1fe -- tests/test_service.py tests/conftest.py` shows only import lines and the construction call (`EnrollmentService(offering)` → `build_service(offering)`); no assertion changed. All 58 still pass. With the new tests: `68 passed`, ruff clean.
+  - **Mutation checks re-run on the new layout**, plus two new ones:
+
+    | Mutation | Result |
+    |---|---|
+    | M1: promotion skips the eligibility re-check | 7 failed |
+    | M2: LIFO promotion | 11 failed |
+    | M3: duplicate-waitlist check removed | 2 failed |
+    | M4: capacity off by one | 18 failed |
+    | **M5: transaction mutates committed state (no copy-on-write)** | 2 failed (`test_transactions.py`) |
+    | **M6: domain imports `threading`** | 1 failed (`test_layer_respects_dependency_rule[domain]`) |
+
+    Originals restored → `68 passed`.
+- **Candidate prompt:** "commit"
+- **Decision:** Accepted.
 - **Candidate review notes:** _to be completed by the candidate_

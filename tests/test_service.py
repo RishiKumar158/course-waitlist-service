@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import pytest
 
-from waitlist.models import (
+from waitlist.domain.models import (
     Offering,
     Outcome,
     RemovalReason,
     Status,
     WaitlistRemoval,
 )
-from waitlist.service import EnrollmentService
+from waitlist.main import build_service
 
 # --------------------------------------------------------------------------- AC1
 # Enrollment succeeds when capacity remains and the learner satisfies the prerequisite rule.
@@ -378,7 +378,7 @@ BAD_IDS = ["", " ", "has space", "semi;colon", "x" * 65, "L1\n", None, 42]
 @pytest.mark.parametrize("bad_id", BAD_IDS)
 @pytest.mark.parametrize("operation", ["enroll", "drop"])
 def test_ac5_malformed_learner_id_is_rejected_without_state_change(operation, bad_id):
-    service = EnrollmentService(Offering("CS201-TEST", "CS201", 1, frozenset({"CS101"})))
+    service = build_service(Offering("CS201-TEST", "CS201", 1, frozenset({"CS101"})))
     service.upsert_learner("L1", ["CS101"])
     service.enroll("L1")
     before = service.snapshot()
@@ -394,7 +394,7 @@ def test_ac5_malformed_learner_id_is_rejected_without_state_change(operation, ba
     [("bad id", ["CS101"]), ("L1", ["CS 101"]), ("L1", [""]), ("L1", "CS101")],
 )
 def test_ac5_malformed_learner_record_is_rejected(learner_id, courses):
-    service = EnrollmentService(Offering("CS201-TEST", "CS201", 1, frozenset({"CS101"})))
+    service = build_service(Offering("CS201-TEST", "CS201", 1, frozenset({"CS101"})))
 
     with pytest.raises(ValueError):
         service.upsert_learner(learner_id, courses)
