@@ -23,6 +23,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 | 11 | 2026-11-28 | Architecture review → ports-and-adapters restructure | Accepted | `src/waitlist/{domain,application,infrastructure}/`, `main.py`, `tests/test_transactions.py`, `tests/test_architecture.py`, DESIGN §2/§7/§9 |
 | 12 | 2026-11-28 | Milestone 4: HTTP layer | Edited (see 13) | `src/waitlist/api/`, `main.py`, `tests/test_api.py`, `scripts/demo.sh`, `docs/evidence/demo-transcript.txt` |
 | 13 | 2026-11-28 | Coding standards, error handling, comments pass | Accepted | all `src/` modules, `domain/errors.py`, `application/errors.py`, `tests/test_error_handling.py`, `tests/test_transactions.py`, `scripts/check.sh`, `scripts/mutation_check.py`, DESIGN §7a/§11 |
+| 14 | 2026-11-28 | Milestone 5: concurrency + model-based random tests | Accepted | `tests/test_concurrency.py`, `tests/test_invariants_random.py`, `tests/conftest.py`, `scripts/mutation_check.py`, DESIGN §10/§11 |
 
 ---
 
@@ -269,5 +270,32 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
   - `scripts/mutation_check.py` → **11/11 deliberate bugs caught**, including the four new ones: invariant guard removed, 503 handler removed, 404/405 handler removed, catch-all 500 handler removed.
   - Live server re-run: demo transcript unchanged in behaviour. `PATCH /offering` returns the unified 405. `docs/evidence/server-log.txt` shows the structured logs, including `removed_from_waitlist learner=L4 reason=prerequisites_not_met`.
 - **Candidate prompt:** "commit" (committed together with Milestone 4)
+- **Decision:** Accepted.
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 14: Milestone 5, concurrency and model-based random tests
+- **Prompt:** "commit" (approval of entries 12–13, which per the agreed workflow also starts the next milestone)
+- **AI action:**
+  - `tests/test_concurrency.py` (6 tests). All threads start together via a `threading.Barrier`:
+    - 50 racing enrolls on capacity 5;
+    - 20 racing duplicate enrolls, for a seat and for the waitlist;
+    - 20 racing drops of one learner give exactly one promotion;
+    - mixed enrolls and drops;
+    - 30 racing HTTP requests through FastAPI's real threadpool.
+  - **Race widening (the plan v2 fix #1, applied to the new architecture):** a test-only fixture adds a 1 ms pause *after* each `Roster` decision and *before* commit. Without the lock, racing copy-on-write transactions then reliably overwrite each other. No production code was changed for testing.
+  - `tests/test_invariants_random.py`: 200 seeds × 100 random operations (enroll, drop, record change). Every result is compared with an **independent reference model** written from the spec's decision tables, including the **promotion oracle** (expected removed learners and expected promotee). This is plan v2 fix #2.
+  - Added "transaction lock removed" to `scripts/mutation_check.py`.
+- **AI self-corrections:**
+  1. **A tautological assertion.** The first draft of the mixed-workload test ended with an assertion of the form `x + n - n`, which could never fail. Caught on self-review **before** the first run and replaced with real accounting: 10 drops each remove one record, 20 enrolls each add one, so exactly the 20 newcomers must remain.
+  2. **The HTTP concurrency test survived lock removal.** Running the lock-removal mutation showed it did not use the race-widening fixture. Fixed, and re-verified.
+- **Verification:**
+
+  | Check | Result |
+  |---|---|
+  | Lock removed, with widening | concurrency tests fail on **5/5 runs**; after fix 2, **all 6 fail every run** |
+  | Lock removed, **without** widening | only 1–3 of 6 failed, varying per run (luck-dependent), which confirms the widening is necessary |
+  | LIFO promotion vs. the random test alone | fails at `seed=0 step=41`. The model catches a wrong promotee that the invariants alone cannot (I1–I6 still hold under LIFO) |
+  | `./scripts/check.sh --mutation` | ruff, format, mypy strict clean; **120 passed**; **12/12 mutations caught** |
+- **Candidate prompt:** "commit"
 - **Decision:** Accepted.
 - **Candidate review notes:** _to be completed by the candidate_

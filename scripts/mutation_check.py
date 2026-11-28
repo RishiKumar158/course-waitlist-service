@@ -62,6 +62,12 @@ MUTATIONS = [
         "            working = self._committed\n",
     ),
     Mutation(
+        "transaction lock removed (no isolation)",
+        MEMORY,
+        "    def _locked(self) -> Iterator[None]:\n",
+        "    def _locked(self) -> Iterator[None]:\n        yield\n        return\n",
+    ),
+    Mutation(
         "invariant check before commit removed",
         MEMORY,
         "            if violations := working.invariant_violations():",

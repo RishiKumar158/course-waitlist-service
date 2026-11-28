@@ -139,3 +139,9 @@ class FlakyLearnerDirectory(InMemoryLearnerDirectory):
 @pytest.fixture
 def flaky_directory() -> FlakyLearnerDirectory:
     return FlakyLearnerDirectory()
+
+
+@pytest.fixture
+def check_invariants() -> Callable[..., None]:
+    """Expose ``assert_invariants`` to tests without importing from conftest."""
+    return assert_invariants
