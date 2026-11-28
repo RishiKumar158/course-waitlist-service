@@ -174,13 +174,16 @@ I4 holds because a learner joins the waitlist only when the course is full, and 
 
 Completed in Milestones 3–5 with the final test names.
 
-| AC | Covered by |
+Every service test runs through `InvariantCheckingService` (`tests/conftest.py`). After **every** call it asserts I1–I6. It checks I5 against its own record of completed courses, so it doesn't trust the service's view. It also asserts that a `changed=False` result left the snapshot unchanged.
+
+| AC | Covered by (`tests/test_service.py` unless noted) |
 |---|---|
-| AC1 capacity + prerequisite | `tests/test_service.py::test_ac1_*`, `tests/test_api.py` |
-| AC2 waitlist once, no duplicates | `tests/test_service.py::test_ac2_*`, `tests/test_concurrency.py` |
-| AC3 drop promotes earliest eligible | `tests/test_service.py::test_ac3_*`, `tests/test_invariants_random.py` (promotion oracle) |
-| AC4 ineligible not enrolled or promoted, policy consistent | `tests/test_service.py::test_ac4_*` |
-| AC5 invalid or duplicate drops, no corruption | `tests/test_service.py::test_ac5_*`, `tests/test_api.py` (422 shape) |
+| AC1 capacity + prerequisite | `test_ac1_enrolls_when_seat_available`, `test_ac1_rejects_missing_prerequisite_even_with_seats_available`, `test_ac1_every_prerequisite_is_required`, `test_ac1_no_prerequisites_means_everyone_is_eligible`, `test_ac1_course_codes_are_normalised` |
+| AC2 waitlist once, no duplicates | `test_ac2_full_course_waitlists_eligible_learners_in_arrival_order`, `test_ac2_duplicate_enroll_when_enrolled_is_idempotent`, `test_ac2_duplicate_enroll_when_waitlisted_keeps_position`, `test_ac2_reported_position_reflects_queue_movement` |
+| AC3 drop promotes earliest eligible | `test_ac3_drop_opens_seat_and_promotes_earliest_waitlisted`, `test_ac3_fifo_order_across_multiple_drops`, `test_ac3_drop_with_empty_waitlist_leaves_seat_open` |
+| AC4 ineligible not enrolled or promoted, policy consistent | `test_ac4_full_course_rejects_ineligible_learner_without_waitlisting`, `test_ac4_ineligible_head_is_removed_and_next_eligible_promoted`, `test_ac4_consecutive_ineligible_heads_are_all_skipped_in_order`, `test_ac4_all_ineligible_waitlist_leaves_seat_open_and_waitlist_empty`, `test_ac4_ineligible_learner_behind_eligible_head_is_not_removed_early`, `test_ac4_removed_learner_is_not_reconsidered_on_a_later_drop`, `test_ac4_removed_learner_rejoins_at_back_once_eligible`, `test_ac4_revoked_waitlisted_learner_is_warned_on_repeat_request`, `test_ac4_enrolled_learner_keeps_seat_when_prerequisite_revoked` |
+| AC5 invalid or duplicate drops, no corruption | `test_ac5_repeated_drop_returns_not_enrolled_and_changes_nothing`, `test_ac5_drop_of_registered_learner_who_never_enrolled`, `test_ac5_unknown_learner_is_reported_without_state_change`, `test_ac5_drop_of_waitlisted_learner_leaves_waitlist_without_promotion`, `test_ac5_malformed_learner_id_is_rejected_without_state_change` (16 cases), `test_ac5_malformed_learner_record_is_rejected` |
+| Assumptions A3, A6, data integrity | `test_reenroll_after_drop_*`, `test_rejoining_after_leaving_waitlist_goes_to_back`, `test_offering_rejects_*`, `test_snapshot_and_stored_records_cannot_be_mutated_from_outside` |
 | AC6 test coverage + concurrency | all of the above plus `tests/test_concurrency.py` |
 | AC7 AI use recorded | `docs/AI_USAGE_LOG.md` |
 

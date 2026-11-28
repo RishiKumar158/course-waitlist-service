@@ -19,6 +19,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 | 7 | 2026-11-28 | Second, detailed plan review → plan v2 | Edited and accepted | `docs/PLAN.md`; test strategy |
 | 8 | 2026-11-28 | Milestone 1: project scaffold | Accepted | `pyproject.toml`, `.gitignore`, `tests/test_smoke.py` (commit `4675d51`) |
 | 9 | 2026-11-28 | Milestone 2: design spec draft | Accepted | `docs/DESIGN.md`, `docs/PLAN.md`, this file |
+| 10 | 2026-11-28 | Milestone 3: domain service, tests first | Accepted as baseline | `src/waitlist/models.py`, `src/waitlist/service.py`, `tests/conftest.py`, `tests/test_service.py` |
 
 ---
 
@@ -136,4 +137,31 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 - **Candidate prompt:** "commit"
 - **Decision:** Accepted.
 - **Verification:** the design is checked against the brief's deliverable list (boundary, data/API, invariants, promotion rule, concurrency and persistence, assumptions and tradeoffs). Each rule will be exercised by named tests in Milestones 3–5.
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 10: Milestone 3, domain service (tests first)
+- **Prompt:** "commit" (approval of Milestone 2, which per the agreed workflow also starts the next milestone)
+- **AI action, in order:**
+  1. Wrote `tests/conftest.py`. `InvariantCheckingService` is a test proxy that, after *every* call, asserts invariants I1–I6. It checks I5 using its **own** record of completed courses rather than the service's. It also asserts that `changed=False` results left the snapshot unchanged.
+  2. Wrote `tests/test_service.py`: 58 test cases named `test_acN_*` after the acceptance criteria.
+  3. **Ran the tests before writing any implementation.** Result: `ModuleNotFoundError: No module named 'waitlist.models'`. This confirms the tests came first.
+  4. Wrote `src/waitlist/models.py`: immutable value types and shared validation.
+  5. Wrote `src/waitlist/service.py`: the rules, the lock, and `_promote()` as the only path from the waitlist to a seat.
+- **AI self-corrections before review:**
+  - Changed the test helper `register()` from a `conftest` import (a pytest anti-pattern) to a method on the proxy.
+  - Removed an HTTP route mentioned in a service-layer message, because the service must not know about the API.
+  - Wrapped one line flagged by ruff E501.
+- **Verification:**
+  - `uv run pytest -q` → `58 passed`. `ruff check` and `ruff format --check` → clean.
+  - **Mutation check.** All tests passed on the first run, which can mean the tests are weak. So the AI injected four bugs one at a time (script restores the original after each) and confirmed the suite catches every one:
+
+    | Mutation | Result |
+    |---|---|
+    | M1: promotion skips the eligibility re-check | 5 failed (AC4 tests) |
+    | M2: promotion LIFO instead of FIFO | 9 failed (AC3 FIFO tests and others) |
+    | M3: duplicate-waitlist check removed | 2 failed (`test_ac2_duplicate_enroll_when_waitlisted_keeps_position`, `test_ac4_revoked_waitlisted_learner_is_warned_on_repeat_request`) |
+    | M4: capacity off by one (`<` → `<=`) | 16 failed |
+
+    Original restored → `58 passed`.
+- **Decision:** Accepted as a working baseline and committed. The candidate then asked for an architecture review (entry 11), so the code was restructured in a separate commit.
 - **Candidate review notes:** _to be completed by the candidate_
