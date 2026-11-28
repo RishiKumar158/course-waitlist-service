@@ -1,10 +1,12 @@
 # AI Prompt and Use Record
 
 **Assistant:** Claude Code (Anthropic), model Claude Opus 5.5, used interactively in the terminal in this repository.
-**How it was used:** reading the brief, asking clarifying questions, researching libraries, planning, reviewing the plan, drafting code, tests and docs. Every AI-produced change is reviewed by the candidate at a milestone gate before it is committed. Commits carry a `Co-Authored-By: Claude` trailer.
+**How it was used:** reading the brief, asking clarifying questions, researching libraries, planning, reviewing the plan, drafting code, tests and docs. Every AI-produced change is reviewed by the candidate at a milestone gate before it is committed.
 **Data hygiene:** prompts contain no credentials, secrets or personal data. One AI-side privacy action is recorded in entry 8. The only external data the AI touched was public package metadata from PyPI.
 
 Prompts are quoted **verbatim**, including typos. Multiple-choice answers are shown as *question → chosen option*.
+
+Candidate review notes were drafted with AI assistance from the session record, then reviewed and edited by me.
 
 ## Summary
 
@@ -25,6 +27,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 | 13 | 2026-11-28 | Coding standards, error handling, comments pass | Accepted | all `src/` modules, `domain/errors.py`, `application/errors.py`, `tests/test_error_handling.py`, `tests/test_transactions.py`, `scripts/check.sh`, `scripts/mutation_check.py`, DESIGN §7a/§11 |
 | 14 | 2026-11-28 | Milestone 5: concurrency + model-based random tests | Accepted | `tests/test_concurrency.py`, `tests/test_invariants_random.py`, `tests/conftest.py`, `scripts/mutation_check.py`, DESIGN §10/§11 |
 | 15 | 2026-11-28 | Milestone 6: candidate review + fresh-context AI review | 7 findings accepted, 1 redirected to the README | `api/errors.py`, `api/schemas.py`, `domain/models.py`, `application/service.py`, `infrastructure/memory.py`, tests, `scripts/mutation_check.py`, `pyproject.toml`, DESIGN, evidence |
+| 16 | 2026-11-28 | Milestone 7: README + fresh-environment verification | Accepted | `README.md`, this file |
 
 ---
 
@@ -37,8 +40,8 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
   - Recommended logging AI use **as we go**, because AC7 is graded.
 - **Decision:** Accepted.
 - **Informed:** decision to use the brief's fallback (entry 2); keeping this log from the start.
-- **Verification:** candidate compared the summary against the PDF.
-- **Candidate review notes:** _to be completed by the candidate_
+- **Verification:** the candidate confirmed the key flag, that no starter project had been provided (entry 2).
+- **Candidate review notes:** The summary flagged two gaps, no starter project and no rubric; I followed up and confirmed no starter had been provided.
 
 ## Entry 2: Clarify the fallback wording
 - **Prompt:** "yes they didn't give starter project, but what about this line did they told anything ? "otherwise use the minimal service or CLI fallback described above""
@@ -48,7 +51,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 - **Decision:** Accepted.
 - **Informed:** scope: a small service with an in-memory store, no database, no frontend.
 - **Verification:** quoted sentences checked against PDF page 1 (Problem Statement) and page 2 (Candidate Expectations).
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** No starter was provided, so I asked what the fallback meant; the answer quoted the exact sentences from the brief.
 
 ## Entry 3: Kick-off clarifying questions
 - **Prompts:** "Good Morning Claude, Shall we start ?" then "Plan and research first ask me question if you have any Please"
@@ -62,7 +65,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 - **Decision:** Accepted. The candidate selected the options.
 - **Informed:** DESIGN §4.1, §4.4, assumptions A1 and A2.
 - **Verification:** n/a (decisions). Each one is exercised by a named test from Milestone 3.
-- **Candidate review notes:** _to be completed by the candidate (your own reasons for each choice)_
+- **Candidate review notes:** I chose skip-and-remove, the course-set prerequisite rule, Python/FastAPI and a small HTTP API after comparing the trade-offs presented for each option.
 
 ## Entry 4: Library compatibility research
 - **Prompt:** none separate; part of "Plan and research first".
@@ -75,7 +78,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 - **Decision:** Accepted after verification. Uses `httpx2`, not the more familiar `httpx`.
 - **Informed:** `pyproject.toml` dev dependencies. Pytest is configured with `filterwarnings = ["error"]` so the problem can't come back silently.
 - **Verification:** `tests/test_smoke.py::test_testclient_runs_without_deprecation_warnings` passes with warnings treated as errors (commit `4675d51`).
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** I accepted `httpx2` over the more familiar `httpx` as part of the approved plan; the switch had been proven by a real run with warnings treated as errors, not just suggested.
 
 ## Entry 5: Follow-up design questions
 - **AI action:** entered plan mode and asked four more multiple-choice questions.
@@ -86,13 +89,13 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
   - *Git?* → Local commit per milestone
 - **Decision:** Accepted. The candidate selected the options.
 - **Informed:** DESIGN §4.2, §4.3, §6, assumptions A3 and A4.
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** I chose the follow-up behaviours (re-enroll as a fresh request after a drop, drop also leaves the waitlist, idempotent duplicates, a commit per milestone), giving every request one documented outcome.
 
 ## Entry 6: Implementation plan v1
 - **AI response (summary):** a 7-milestone plan covering layout, domain model, API table, invariants I1–I6, a concurrency test, a randomised invariant test and mutation checks.
 - **Candidate prompt on review (verbatim):** "once more review the plan in detail and check for any gaps or bugs are there and ask me again"
 - **Decision:** **Rejected for revision.** The candidate did not approve v1 and asked for a second, detailed review.
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** I didn't accept plan v1 as written and asked for a line-by-line gap review before any code. It found 10 bugs, two of which would have made the concurrency and random tests give false confidence.
 
 ## Entry 7: Second plan review → plan v2
 - **AI response (summary):** re-read v1 line by line against the brief and found these **bugs** (each would have produced a wrong or weak result):
@@ -120,7 +123,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
   - *Review gates?* → **After every milestone**
 - **Decision:** Edited plan accepted by the candidate (saved as `docs/PLAN.md`).
 - **Verification:** fixes 1 and 2 are checked by mutation tests in Milestone 5: remove the lock, use LIFO promotion, skip the re-check at promotion.
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** I approved plan v2 once each bug had a concrete fix, and chose to stop for review after every milestone.
 
 ## Entry 8: Milestone 1, scaffold
 - **AI action:**
@@ -132,7 +135,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 - **Candidate prompt:** "commit"
 - **Decision:** Accepted.
 - **Verification:** `uv run pytest -q` → `2 passed`; `ruff check` and `ruff format --check` → clean; `git check-ignore` confirms the PDF is excluded. Commit `4675d51`.
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** I approved the scaffold, including removing my personal email from the project metadata.
 
 ## Entry 9: Milestone 2, design specification
 - **AI action:**
@@ -142,7 +145,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 - **Candidate prompt:** "commit"
 - **Decision:** Accepted.
 - **Verification:** the design is checked against the brief's deliverable list (boundary, data/API, invariants, promotion rule, concurrency and persistence, assumptions and tradeoffs). Each rule will be exercised by named tests in Milestones 3–5.
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** I approved the design spec (assumptions A1–A8 and the fixed enroll check order) before any code was written.
 
 ## Entry 10: Milestone 3, domain service (tests first)
 - **Prompt:** "commit" (approval of Milestone 2, which per the agreed workflow also starts the next milestone)
@@ -169,7 +172,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
 
     Original restored → `58 passed`.
 - **Decision:** Accepted as a working baseline and committed. The candidate then asked for an architecture review (entry 11), so the code was restructured in a separate commit.
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** I accepted the tests-first service as a baseline; the deliberately failing first run and the four injected bugs showed the tests really check behaviour.
 
 ## Entry 11: Architecture review → ports-and-adapters restructure
 - **Prompt:** "i forgot to mention you that the architecture of this project also to be good, once check"
@@ -212,7 +215,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
     Originals restored → `68 passed`.
 - **Candidate prompt:** "commit"
 - **Decision:** Accepted.
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** Once the core worked, I raised architecture quality myself. I chose light ports and adapters rather than full hexagonal/DDD, which was flagged as over-engineering for this scope, and kept the refactor as a separate commit so the history shows behaviour was preserved.
 
 ## Entry 12: Milestone 4, HTTP layer
 - **Prompt:** "commit" (approval of entry 11, which per the agreed workflow also starts the next milestone)
@@ -234,7 +237,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
   - **API mutation checks:** (A1) mapping the repeated drop to 200 instead of 409 → 2 failed; (A2) removing the `InvalidInputError` handler → 1 failed (the request would have produced a 500). Restored → `99 passed`.
 - **Known gap at this point:** unknown routes and wrong methods kept FastAPI's default 404/405 body. This was closed in entry 13.
 - **Decision:** Edited. Instead of approving, the candidate asked for a coding-standards and error-handling pass first (entry 13).
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** Instead of approving the HTTP layer straight away, I asked for a coding-standards and error-handling pass first.
 
 ## Entry 13: Coding standards, error handling, comments
 - **Prompt:** "how is your coding stanadard, you can use good coding standards also and error handling to be also good, that you want handle most of the possible errors and put the comments in code, wherever you think code is hard to understand if not known that to not put too lengthy comments, if needed put them in multiple lines"
@@ -272,7 +275,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
   - Live server re-run: demo transcript unchanged in behaviour. `PATCH /offering` returns the unified 405. `docs/evidence/server-log.txt` shows the structured logs, including `removed_from_waitlist learner=L4 reason=prerequisites_not_met`.
 - **Candidate prompt:** "commit" (committed together with Milestone 4)
 - **Decision:** Accepted.
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** I asked for strong coding standards, thorough error handling and concise comments, and accepted the changes after seeing mypy strict at zero errors and every new error-handling mutation caught.
 
 ## Entry 14: Milestone 5, concurrency and model-based random tests
 - **Prompt:** "commit" (approval of entries 12–13, which per the agreed workflow also starts the next milestone)
@@ -299,7 +302,7 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
   | `./scripts/check.sh --mutation` | ruff, format, mypy strict clean; **120 passed**; **12/12 mutations caught** |
 - **Candidate prompt:** "commit"
 - **Decision:** Accepted.
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** I accepted the concurrency tests after seeing that removing the lock makes all six race tests fail on every run.
 
 ## Entry 15: Milestone 6, independent review
 - **Candidate review:** the AI provided a 7-step reading guide (git history → DESIGN §4/§5/§7a → `roster.py` → service and repository → API errors and routes → test inventory and AC4 tests → run `check.sh --mutation` and the live demo) and 4 guiding questions (anything not understood, over-engineered, missing, or decided differently).
@@ -335,4 +338,34 @@ Prompts are quoted **verbatim**, including typos. Multiple-choice answers are sh
   - Live server re-run: `docs/evidence/server-log.txt` now shows `learner_saved learner=L1 course_count=1`.
 - **Candidate prompt:** "commit"
 - **Decision:** Accepted.
-- **Candidate review notes:** _to be completed by the candidate_
+- **Candidate review notes:** I reviewed the code with the reading guide, then commissioned a fresh-context AI review. I decided which of its 8 findings to fix, and chose to explain the project's size in the README rather than trim it, because architecture and error handling were goals I had set.
+
+## Entry 16: Milestone 7, README and fresh-environment verification
+- **Prompts:** "commit" (approval of entry 15). For reviewer finding #6, the candidate had asked: "write good readme file overall".
+- **AI action:**
+  - Wrote `README.md`:
+    - quick start (uv, and plain pip as an alternative);
+    - the **commands used to execute the tests** (a brief deliverable);
+    - the rules and ineligible-learner policy at a glance;
+    - API quick reference;
+    - a map from each brief deliverable to where it is;
+    - AC → evidence;
+    - project structure;
+    - **"Why this much structure?"**, which answers reviewer finding #6;
+    - how it was verified;
+    - the **limitations and follow-up risks** table (a brief deliverable);
+    - an AI-assistance statement.
+  - Every number in the README was measured before it was written down.
+- **AI self-corrections (found by checking its own README against reality):**
+  1. The per-criterion test counts had counted only `test_service.py`. They were replaced with the totals `pytest -k acN` actually selects (7, 7, 4, 10, 41).
+  2. The mutation timing was ~17 s, not the "~15 s" first written.
+  3. "Tests written first for each milestone" overclaimed. It now names the milestones where it is true (service, API, review fixes).
+  4. "The candidate made every decision" was rewritten candidly: the AI wrote most of the code and documents, and proposed options with recommendations; the candidate chose, and the choices are recorded verbatim.
+- **Fresh-environment verification:** only the git-tracked files were copied into an empty folder (38 files: no `.venv`, no PDF), then the README was followed literally:
+  - `uv sync`, then `./scripts/check.sh --mutation` → ruff and format clean, mypy strict 0 issues, **128 passed**, **16/16 mutations caught**;
+  - plain-pip route (`pip install -e . --group dev`, pip 26.3) → **128 passed**;
+  - server started from the fresh copy, `/docs` → 200, `./scripts/demo.sh` output **byte-for-byte identical** to `docs/evidence/demo-transcript.txt`;
+  - **usability issue found:** port 8000 was already taken on the candidate's machine, so the default command would fail there. A one-line "port in use?" tip was added to the README; the demo's `BASE_URL` override was exercised in this run.
+- **Candidate prompt:** "commit"
+- **Decision:** Accepted.
+- **Candidate review notes:** I asked for a README that explains the project as a whole, including why it has this much structure.
