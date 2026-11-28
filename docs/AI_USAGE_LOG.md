@@ -1,0 +1,139 @@
+# AI Prompt and Use Record
+
+**Assistant:** Claude Code (Anthropic), model Claude Opus 5.5, used interactively in the terminal in this repository.
+**How it was used:** reading the brief, asking clarifying questions, researching libraries, planning, reviewing the plan, drafting code, tests and docs. Every AI-produced change is reviewed by the candidate at a milestone gate before it is committed. Commits carry a `Co-Authored-By: Claude` trailer.
+**Data hygiene:** prompts contain no credentials, secrets or personal data. One AI-side privacy action is recorded in entry 8. The only external data the AI touched was public package metadata from PyPI.
+
+Prompts are quoted **verbatim**, including typos. Multiple-choice answers are shown as *question → chosen option*.
+
+## Summary
+
+| # | Date | Activity | Decision | Informed |
+|---|---|---|---|---|
+| 1 | 2026-11-27 | Read and summarise the brief | Accepted | Overall approach; flagged missing starter and rubric |
+| 2 | 2026-11-27 | Clarify the "fallback" line in the brief | Accepted | Service with in-memory store, no frontend |
+| 3 | 2026-11-28 | Kick-off clarifying questions (stack, interface, policy, prerequisite model) | Accepted (candidate chose) | DESIGN §4, §8 (A1, A2) |
+| 4 | 2026-11-28 | Library compatibility research on Python 3.14 | Accepted after verification | `pyproject.toml` (`httpx2`), pytest `filterwarnings = error` |
+| 5 | 2026-11-28 | Follow-up design questions (re-enroll, leave waitlist, duplicates, git) | Accepted (candidate chose) | DESIGN §4.2–4.3, §6, A3, A4 |
+| 6 | 2026-11-28 | Implementation plan v1 | **Rejected for revision** by candidate | n/a |
+| 7 | 2026-11-28 | Second, detailed plan review → plan v2 | Edited and accepted | `docs/PLAN.md`; test strategy |
+| 8 | 2026-11-28 | Milestone 1: project scaffold | Accepted | `pyproject.toml`, `.gitignore`, `tests/test_smoke.py` (commit `4675d51`) |
+| 9 | 2026-11-28 | Milestone 2: design spec draft | Accepted | `docs/DESIGN.md`, `docs/PLAN.md`, this file |
+
+---
+
+## Entry 1: Read and summarise the brief
+- **Prompt:** "Hey Claude we got an assignment to work on please look into the pdf, give me summary of it for now we will go deep and start tomorrow morning freshly"
+- **AI response (summary):**
+  - Summarised the objective, the 7 acceptance criteria, the deliverables and the scope limits.
+  - Flagged that the folder had **no starter project** (only the PDF).
+  - Flagged that the rubric `Course-Registration-Rubric-Score.md` is referenced but **not provided**.
+  - Recommended logging AI use **as we go**, because AC7 is graded.
+- **Decision:** Accepted.
+- **Informed:** decision to use the brief's fallback (entry 2); keeping this log from the start.
+- **Verification:** candidate compared the summary against the PDF.
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 2: Clarify the fallback wording
+- **Prompt:** "yes they didn't give starter project, but what about this line did they told anything ? "otherwise use the minimal service or CLI fallback described above""
+- **AI response (summary):**
+  - Traced "described above" back to the Problem Statement: *"if none is provided, a small service or command-line prototype with an in-memory store is sufficient"*. The same point appears in Candidate Expectations (*"do not build a frontend"*).
+  - Noted that the brief leaves language, framework and API shape open, and that the concurrency test becomes optional without a starter.
+- **Decision:** Accepted.
+- **Informed:** scope: a small service with an in-memory store, no database, no frontend.
+- **Verification:** quoted sentences checked against PDF page 1 (Problem Statement) and page 2 (Candidate Expectations).
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 3: Kick-off clarifying questions
+- **Prompts:** "Good Morning Claude, Shall we start ?" then "Plan and research first ask me question if you have any Please"
+- **AI action:** checked installed runtimes (Python 3.14.7, Node 24, Java 21), then asked four multiple-choice questions, each with a recommendation.
+- **Answers:**
+  - *Stack* → Python + FastAPI
+  - *Interface* → Small HTTP API
+  - *Ineligible learner at the front of the waitlist* → **Skip and remove**
+  - *Prerequisite model* → Required course set, checked at enroll and at promotion, completions changeable
+- **AI reasoning offered for the prerequisite question:** eligibility must be able to change while a learner waits. Otherwise an ineligible learner can never reach the front, and AC4 can't be exercised.
+- **Decision:** Accepted. The candidate selected the options.
+- **Informed:** DESIGN §4.1, §4.4, assumptions A1 and A2.
+- **Verification:** n/a (decisions). Each one is exercised by a named test from Milestone 3.
+- **Candidate review notes:** _to be completed by the candidate (your own reasons for each choice)_
+
+## Entry 4: Library compatibility research
+- **Prompt:** none separate; part of "Plan and research first".
+- **AI action:**
+  - Looked up the latest versions on PyPI (fastapi 0.165.0, pydantic 2.14.4, uvicorn 0.54.0, pytest 9.2.0, httpx 0.29.0).
+  - Trial-installed them in a throwaway venv on Python 3.14.7 and ran a FastAPI `TestClient` smoke test.
+- **Finding (excerpt of real output):**
+  `StarletteDeprecationWarning: Using 'httpx' with 'starlette.testclient' is deprecated; install 'httpx2' instead.`
+  The AI swapped in `httpx2` 2.16.2 and re-ran with `-W error::DeprecationWarning`: it passed with no warning (Starlette 1.10.0).
+- **Decision:** Accepted after verification. Uses `httpx2`, not the more familiar `httpx`.
+- **Informed:** `pyproject.toml` dev dependencies. Pytest is configured with `filterwarnings = ["error"]` so the problem can't come back silently.
+- **Verification:** `tests/test_smoke.py::test_testclient_runs_without_deprecation_warnings` passes with warnings treated as errors (commit `4675d51`).
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 5: Follow-up design questions
+- **AI action:** entered plan mode and asked four more multiple-choice questions.
+- **Answers:**
+  - *Can a dropped or removed learner enroll again?* → Yes, as a fresh request (back of the queue if full)
+  - *Can a waitlisted learner use drop to leave?* → Yes (`left_waitlist`, no promotion)
+  - *Duplicate enroll response?* → 200 idempotent with `already_*`; repeated drop → 409 `not_enrolled`
+  - *Git?* → Local commit per milestone
+- **Decision:** Accepted. The candidate selected the options.
+- **Informed:** DESIGN §4.2, §4.3, §6, assumptions A3 and A4.
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 6: Implementation plan v1
+- **AI response (summary):** a 7-milestone plan covering layout, domain model, API table, invariants I1–I6, a concurrency test, a randomised invariant test and mutation checks.
+- **Candidate prompt on review (verbatim):** "once more review the plan in detail and check for any gaps or bugs are there and ask me again"
+- **Decision:** **Rejected for revision.** The candidate did not approve v1 and asked for a second, detailed review.
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 7: Second plan review → plan v2
+- **AI response (summary):** re-read v1 line by line against the brief and found these **bugs** (each would have produced a wrong or weak result):
+  1. **Concurrency test delay in the wrong place.** The delay was in the eligibility check, which runs *before* the capacity check. Removing the lock might then *not* make the test fail, giving false confidence. Fix: a test-only `SlowDict` that sleeps in `__setitem__`, i.e. between check and write.
+  2. **Random invariant test blind to the wrong choice.** It could not detect promoting the *wrong* eligible learner, because I1–I6 still hold. Fix: a per-drop **promotion oracle**.
+  3. **Enroll check order unspecified.** It was ambiguous what an enrolled learner with a revoked prerequisite gets on a repeat request. Fix: a fixed order with duplicate checks first (DESIGN §4.2).
+  4. **Inconsistent error bodies.** FastAPI's default 422 body (`{"detail": ...}`) differs from our result shape, which weakens AC5's "clear results". Fix: a custom validation-error handler.
+  5. **Leaking state.** Internal state could leak out of the lock through mutable snapshots or stored inputs. Fix: copies and frozensets.
+  6. **Capacity 0 allowed.** That breaks invariant I4. Fix: `capacity ≥ 1` validation.
+  7. **Package not importable.** The `src/` layout won't import without a build backend. Fix: `uv init --package`.
+  8. **Deadlock risk.** A non-reentrant lock plus `drop` → `_promote`. Fix: only public methods lock.
+  9. **Async endpoints would change the concurrency model.** Fix: endpoints are explicitly sync `def`.
+  10. **Wording conflict.** "invalid drop → 409" contradicted 404 and 422. Fixed.
+- **Gaps added:**
+  - Assert the snapshot is unchanged on every rejection.
+  - AC → test traceability.
+  - `extra="forbid"` on request models.
+  - Course-code normalisation.
+  - Verify the Python 3.12 claim before making it.
+  - Ruff.
+  - Removed env-var config (scope).
+  - More edge-case tests.
+- **Questions asked and answers:**
+  - *Repeat enroll by a waitlisted learner who became ineligible?* → `already_waitlisted` plus a `missing_prerequisites` warning
+  - *Review gates?* → **After every milestone**
+- **Decision:** Edited plan accepted by the candidate (saved as `docs/PLAN.md`).
+- **Verification:** fixes 1 and 2 are checked by mutation tests in Milestone 5: remove the lock, use LIFO promotion, skip the re-check at promotion.
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 8: Milestone 1, scaffold
+- **AI action:**
+  - `git init`; `uv init --package --name waitlist`.
+  - Added fastapi and uvicorn, plus dev dependencies pytest, httpx2 and ruff.
+  - Wrote `.gitignore` (ignores `*.pdf`, because the brief is input, not a deliverable).
+  - Added pytest and ruff config and a smoke test.
+- **AI-side edit:** `uv init` auto-filled `authors` with the candidate's personal email from git config. The AI **removed the email** (kept the name) to keep personal data out of the submission.
+- **Candidate prompt:** "commit"
+- **Decision:** Accepted.
+- **Verification:** `uv run pytest -q` → `2 passed`; `ruff check` and `ruff format --check` → clean; `git check-ignore` confirms the PDF is excluded. Commit `4675d51`.
+- **Candidate review notes:** _to be completed by the candidate_
+
+## Entry 9: Milestone 2, design specification
+- **AI action:**
+  - Drafted `docs/DESIGN.md`: boundary, data model, rules and check order, promotion and policy, invariants, API and status-code rationale, concurrency and persistence, assumptions A1–A8, tradeoffs, AC→test map.
+  - Saved the approved plan as `docs/PLAN.md` with a provenance note.
+  - Created this log.
+- **Candidate prompt:** "commit"
+- **Decision:** Accepted.
+- **Verification:** the design is checked against the brief's deliverable list (boundary, data/API, invariants, promotion rule, concurrency and persistence, assumptions and tradeoffs). Each rule will be exercised by named tests in Milestones 3–5.
+- **Candidate review notes:** _to be completed by the candidate_

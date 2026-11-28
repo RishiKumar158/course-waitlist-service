@@ -1,0 +1,187 @@
+# Design Specification: Course Waitlist Slice
+
+Status: draft for candidate review (Milestone 2). The section on test traceability is completed as tests land.
+
+## 1. Purpose and scope
+
+The service handles **one course offering**: enrolling learners, dropping them, and promoting waitlisted learners first-in, first-out when a seat opens. No starter project was supplied, so it follows the brief's fallback: **a small HTTP service with an in-memory store**.
+
+| In scope | Out of scope (per brief) |
+|---|---|
+| Enroll, waitlist, drop, leave waitlist, FIFO promotion | Frontend, course catalog, payments, identity integration |
+| Prerequisite eligibility at enroll and at promotion | Multi-term or multi-offering registration |
+| Minimal learner-record endpoint so eligibility can change | Persistence or a database, deployment |
+| Thread-safe state for concurrent requests | Configurable policy engine |
+
+## 2. Service boundary
+
+```
+ HTTP client ──▶ api.py (FastAPI)            thin: validation, status-code mapping, JSON shape
+                   │  sync def endpoints → threadpool (requests run concurrently)
+                   ▼
+                 service.py  EnrollmentService   ALL business rules + one lock
+                   │
+                   ▼
+                 in-memory state (dicts) ── owned exclusively by the service instance
+```
+
+- **`EnrollmentService`** (framework-free Python) is the boundary that matters. It owns the offering's state and enforces every rule and invariant. Tests exercise it directly.
+- **`api.py`** only translates HTTP to service calls and back. It adds no rules, so the HTTP layer can't bypass an invariant.
+- **Learner records** (`PUT /learners/{id}`) stand in for an external academic-records system. They exist so prerequisite eligibility can be set and changed. In a real system this would be a read-only lookup against another service.
+- `create_app(service)` builds the app around a given service instance, so every test gets a fresh, isolated store.
+
+## 3. Data model
+
+```
+Offering (immutable)       offering_id="CS201-DEMO", course_code="CS201", capacity=3 (≥1), prerequisites={"CS101"}
+Learner record             learner_id → frozenset of completed course codes
+Enrollment state           _enrolled : ordered set of learner_ids holding a seat
+                           _waitlist : ordered set of learner_ids, FIFO (head = earliest)
+Audit                      _removals : list of WaitlistRemoval(learner_id, reason, missing_prerequisites)
+```
+
+- Ordered sets are Python `dict[str, None]`. They give insertion order, O(1) membership tests and O(1) removal from any position. That last one is needed when a waitlisted learner leaves.
+- A learner has **at most one active record**: enrolled, waitlisted, or neither. Learner IDs are case-sensitive. Course codes are normalised (trimmed, upper-cased) wherever they enter the system.
+
+## 4. Rules
+
+### 4.1 Prerequisite rule (assumption A1)
+A learner is **eligible** if and only if their completed courses include **every** course in the offering's prerequisite set. An empty prerequisite set means everyone is eligible.
+
+Eligibility is evaluated:
+- at **enroll** time, for both a seat and a waitlist place;
+- at **promotion** time, when the learner is at the head of the waitlist and a seat has opened.
+
+### 4.2 Enroll: fixed check order
+| # | Condition | Outcome | State change |
+|---|---|---|---|
+| 1 | Learner unknown | `unknown_learner` | none |
+| 2 | Already enrolled | `already_enrolled` (idempotent) | none |
+| 3 | Already waitlisted | `already_waitlisted` with current position, plus `missing_prerequisites` as a warning if they have become ineligible | none |
+| 4 | Prerequisites missing | `prerequisites_not_met` with the missing courses | none (also when full, so an ineligible learner never joins the waitlist) |
+| 5 | Seat free | `enrolled` | added to `_enrolled` |
+| 6 | Course full | `waitlisted` with 1-based position | appended to the waitlist tail |
+
+Duplicate checks (2 and 3) run before the eligibility check (4). A repeat request is therefore always answered with the learner's existing state and never changes it.
+
+### 4.3 Drop
+| Condition | Outcome | State change |
+|---|---|---|
+| Learner unknown | `unknown_learner` | none |
+| Enrolled | `dropped`, plus `promoted` and `removed_from_waitlist` | seat freed, then promotion runs |
+| Waitlisted | `left_waitlist` (assumption A4) | removed from the waitlist; no seat opened, so no promotion |
+| Neither (includes a repeated drop) | `not_enrolled` | none |
+
+### 4.4 Waitlist promotion and the ineligible-learner policy
+**Policy: skip and remove (assumption A2).** When a seat opens:
+
+```
+while seats_available > 0 and waitlist not empty:
+    head = pop waitlist head
+    if head is missing prerequisites:
+        record WaitlistRemoval(head, "prerequisites_not_met", missing)   # skipped AND removed
+        continue
+    enroll head                                                           # promoted
+```
+
+- `_promote()` is the **only** code path that moves a learner from the waitlist to a seat.
+- A removed learner is never reconsidered automatically. If they become eligible later, they may re-request and join at the **back** of the queue (assumption A3).
+- Eligibility is checked **when the learner reaches the front**, not eagerly when their record changes. A learner whose prerequisite is revoked keeps their place until a seat opens and they are at the head. If they re-send an enroll request meanwhile, they get the warning described in 4.2, row 3.
+- Each drop frees exactly one seat, so at most one learner is promoted per drop. The loop is written generally so it stays correct for any number of free seats.
+
+Why skip and remove rather than skip and retain? Removal keeps the queue free of entries that block nobody but must be re-scanned on every promotion. It makes "who is next" a pure function of queue order, and keeps the rule easy to state and test. Retention would also need a rule for when a retained learner is reconsidered.
+
+## 5. Invariants
+
+These hold after every operation and are asserted by the tests after every step:
+
+| ID | Invariant |
+|---|---|
+| I1 | `len(enrolled) ≤ capacity` |
+| I2 | `enrolled ∩ waitlist = ∅` (one active record per learner) |
+| I3 | No duplicate entries in `enrolled` or `waitlist` |
+| I4 | `waitlist` non-empty ⇒ `len(enrolled) == capacity` (no idle seat while someone waits) |
+| I5 | Every learner admitted to a seat was eligible at the moment of admission |
+| I6 | Waitlist order is FIFO: remaining entries keep their relative order, and new entries go to the tail |
+
+I4 holds because a learner joins the waitlist only when the course is full, and every seat-freeing operation (a drop) immediately runs promotion until the seat is filled or the waitlist is empty.
+
+## 6. API design
+
+| Method and path | Purpose | Success | Errors |
+|---|---|---|---|
+| `GET /offering` | Snapshot: offering, `enrolled[]`, `waitlist[]` (ordered), `seats_available`, `removals[]` | 200 | n/a |
+| `PUT /learners/{learner_id}` body `{"completed_courses": [...]}` | Create or replace a learner's completed courses | 200 | 422 |
+| `POST /offering/enrollments` body `{"learner_id": "..."}` | Enroll, or waitlist if full | 201 `enrolled` / `waitlisted`; 200 `already_enrolled` / `already_waitlisted` | 404 `unknown_learner`; 409 `prerequisites_not_met`; 422 `invalid_request` |
+| `DELETE /offering/enrollments/{learner_id}` | Drop, or leave the waitlist | 200 `dropped` / `left_waitlist` | 404 `unknown_learner`; 409 `not_enrolled`; 422 `invalid_request` |
+
+**Result body** (the enrollment endpoints and all error responses use it):
+```json
+{
+  "outcome": "dropped",
+  "changed": true,
+  "learner_id": "L1",
+  "status": "none",
+  "waitlist_position": null,
+  "promoted": "L5",
+  "removed_from_waitlist": [{"learner_id": "L4", "reason": "prerequisites_not_met", "missing_prerequisites": ["CS101"]}],
+  "missing_prerequisites": [],
+  "message": "L1 dropped; L4 removed from waitlist (missing CS101); L5 promoted."
+}
+```
+- `status` is the learner's state *after* the request: `enrolled`, `waitlisted` or `none`. `changed` says whether the request altered any state.
+- **Status-code rationale:**
+  - 201 means a new record was created.
+  - 200 for a duplicate makes retries safe (idempotent).
+  - 409 means the request is well-formed but conflicts with a business rule or the current state.
+  - 404 means the learner doesn't exist.
+  - 422 means the input is malformed. A custom handler replaces FastAPI's default `{"detail": ...}` with the same body shape (`outcome: "invalid_request"`, plus `errors[]`), so clients see one consistent format.
+- A repeated `DELETE` returns 409 but changes nothing. Idempotency (RFC 9110) concerns server state, not identical status codes.
+- **Validation:** learner IDs and course codes must match `^[A-Za-z0-9_-]{1,64}$`. `completed_courses` holds at most 100 items. Unknown JSON fields are rejected (`extra="forbid"`).
+- The path uses `/offering` (singular) because the slice covers exactly one offering. Extending it would mean `/offerings/{offering_id}/...` with one service instance or lock per offering.
+
+## 7. Concurrency and persistence
+
+- **Persistence:** in memory, for the lifetime of the process, as the brief allows. State is lost on restart.
+- **Concurrency:** the endpoints are synchronous `def` functions, so FastAPI runs them in a threadpool and requests really do execute at the same time. Every public service method holds a single `threading.Lock` across its whole check-then-act sequence (check duplicate → check eligibility → check capacity → write). Two requests can therefore never both see "one seat left". `snapshot()` copies state under the lock and returns immutable tuples, so readers never see a half-applied operation.
+- **Lock discipline:** only public methods acquire the lock (it is non-reentrant). Private `_helpers` such as `_promote()` assume it is already held, so `drop()` calling `_promote()` cannot deadlock.
+- **Deployment constraint:** state and lock live in one process, so the app must run with a **single worker** (uvicorn's default). A production version would move state to a database and use a transaction with row locking (e.g. `SELECT … FOR UPDATE` on the offering row) or an atomic conditional update on the seat count.
+
+## 8. Assumptions
+
+| ID | Assumption |
+|---|---|
+| A1 | Prerequisite = all required course codes completed. It is checked at enroll and again at promotion. |
+| A2 | An ineligible learner at the head of the waitlist is **skipped and removed**, with the removal recorded. Checked only when they reach the front. |
+| A3 | "Enroll only once" means no two active records at once. A dropped or removed learner may re-request as a new request: seat if free, otherwise back of the queue. |
+| A4 | Drop on a waitlisted learner removes them from the waitlist (`left_waitlist`). No seat opens, so no promotion. |
+| A5 | An enrolled learner whose prerequisite is later revoked **stays enrolled**. Retroactive de-enrollment is out of scope. |
+| A6 | Capacity is fixed for the life of the offering and is at least 1. |
+| A7 | Promotion is immediate: no seat offer or acceptance window, and no notification. |
+| A8 | Learners must exist (`PUT /learners/{id}`) before enrolling; unknown learners get 404. |
+
+## 9. Key tradeoffs
+
+| Decision | Chosen | Alternative considered | Why |
+|---|---|---|---|
+| Ineligible-at-front policy | Skip and remove | Skip and retain; block the seat | Simple and deterministic; seats are never left idle; no stale entries to re-scan |
+| When eligibility is re-checked | When the learner reaches the front | Eagerly, when the learner record changes | Matches the brief's "when an ineligible learner reaches the front"; one place where removal happens |
+| Duplicate enroll response | 200, idempotent | 409 | Safe client retries; still clearly signalled by `outcome` and `changed=false` |
+| Concurrency control | One process-wide lock | Per-learner locks; optimistic versioning | Capacity is a shared resource, so every write touches it; one lock is simplest and correct at this scale |
+| Store | In-memory dicts | SQLite | The brief says not to add a database without a starter; dicts keep the focus on the rules |
+
+## 10. Acceptance criteria → tests
+
+Completed in Milestones 3–5 with the final test names.
+
+| AC | Covered by |
+|---|---|
+| AC1 capacity + prerequisite | `tests/test_service.py::test_ac1_*`, `tests/test_api.py` |
+| AC2 waitlist once, no duplicates | `tests/test_service.py::test_ac2_*`, `tests/test_concurrency.py` |
+| AC3 drop promotes earliest eligible | `tests/test_service.py::test_ac3_*`, `tests/test_invariants_random.py` (promotion oracle) |
+| AC4 ineligible not enrolled or promoted, policy consistent | `tests/test_service.py::test_ac4_*` |
+| AC5 invalid or duplicate drops, no corruption | `tests/test_service.py::test_ac5_*`, `tests/test_api.py` (422 shape) |
+| AC6 test coverage + concurrency | all of the above plus `tests/test_concurrency.py` |
+| AC7 AI use recorded | `docs/AI_USAGE_LOG.md` |
+
+Limitations and follow-up risks are summarised in the README.
